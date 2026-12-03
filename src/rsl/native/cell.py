@@ -22,9 +22,11 @@ SAFE_BUILTINS = {name: getattr(builtins, name) for name in (
 MAX_CHARS, MAX_SKILL_CALLS, MAX_LINES = 6000, 30, 20000
 HELP = """Reply with exactly one ```python code block: a short program that calls the tools above.
 - Every tool returns a dict {"ok": bool, "measured": dict, "why": str}; result["x"] also reads measured["x"].
-- stop(why) ends the program early. done(answer) ends the episode once the goal is confirmed.
-  give_up(reason) ends the episode when no tool can do the next step.
-- print(...) output, every tool result and any error come back to you next turn with a new image.
+- Keep each result in a variable. Calling a tool again repeats its motion.
+- stop(why) ends the program early; the robot stays as it is.
+- After the program, its tool results, print(...) output and any error come back to you with a new image,
+  and you write the next program. Once those results show the goal is reached, reply with a program that
+  only calls done(answer). When no tool can do the next step, call give_up(reason).
 - Available without import: math, json, re. No other imports, no while loops."""
 
 
@@ -89,6 +91,7 @@ def run_program(robot, code, functions, max_skill_calls=MAX_SKILL_CALLS):
     """Execute a checked program. Returns a skill-style result that lists what ran and what was printed.
 
     Raises SyntaxError or ValueError before anything moves, and Finish when the program ends the episode.
+    done() counts only in a program that calls no tool, so the model cannot declare success unseen.
     """
     tree = check(code, functions)
     printed, history = [], []
@@ -120,6 +123,9 @@ def run_program(robot, code, functions, max_skill_calls=MAX_SKILL_CALLS):
 
     def finish(tool):
         def end(text=""):
+            if tool == "done" and history:  # the model has not seen what these calls returned yet
+                printed.append("done() was ignored: this program also called tools. Read their results first.")
+                raise Stop
             raise Finish(tool, text)
         return end
 

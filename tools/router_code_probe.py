@@ -1,82 +1,77 @@
 """Base evaluation of the router model's own coding ability, on a fake table with fake skills.
 
-Each case gives the model a harness text, a head-camera frame, a skill list and one request. The reply is
-run against a small world model and scored by the final world state, so the probe measures behaviour,
-not wording. Cases are grouped by the language feature they need. Nothing here is task-specific: the
-probe is for comparing harness texts, reply formats and runtime behaviour before any skill is learned.
+Each case is one episode of the real router loop (rsl.native.program.run_episode) on a fake robot: the
+same prompt assembly, reply parsing and program executor as a simulator episode. Only the robot, the
+skills and the router text under test differ. An episode is scored by the final world state, so the probe
+measures behaviour, not wording. Cases are grouped by the language feature they need. Nothing here is
+task-specific: the probe compares router texts and runtime settings before any skill is learned.
 
   python tools/router_code_probe.py --base-url http://127.0.0.1:18090/v1 --model qwen3.5-9b \
-      --harness tools/code_probe_harness/plain.md --runtime strict --split dev --out runs/code_probe/plain
+      --router-text tools/code_probe_world/router_texts/plain.md --split practice --out runs/code_probe/plain
+
+Splits: tune router texts on `practice` and `second`; run `untouched` only to confirm a final choice.
 """
 import argparse
-import ast
-import base64
-import builtins
 import collections
 import json
 import math
 from pathlib import Path
 import re
-import time
-import traceback
-import urllib.request
+import shutil
+import sys
 
+import numpy as np
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+from rsl.native.cell import run_program  # noqa: E402
+from rsl.native.program import ChatRouter, load_skills, run_episode  # noqa: E402
+
+WORLD = ROOT / "tools" / "code_probe_world"
+OBSERVATIONS = ROOT / "seeds" / "task-naive" / "harness" / "OBSERVATIONS.md"
 TABLE_Z = 0.765
-SKILLS = """- perception.locate_object(name): Find a named object. measured: {"x": float, "y": float}
-- grasp.pick_up(x, y, arm="right", height_adjust_m=0.0): Grasp and lift at (x, y). measured: {"opening": float}
-- motion.move_arm_to(arm, x, y, z): Move one gripper to a world point (metres). Carrying height is z=0.95.
-- motion.move_arm_by(arm, dx=0.0, dy=0.0, dz=0.0): Shift one gripper by an offset, at most 0.15 m per call.
-- motion.open_gripper(arm): Open one gripper; a held object drops straight down.
-- motion.where_are_arms(): measured: {"left": [x, y, z], "right": [x, y, z]}"""
-RULES = """Every skill returns a dict {"ok": bool, "measured": dict, "why": str}.
-World frame: x to the right, y forward, z up, metres. The table surface is z=0.765.
-Write Python that calls the skills above with named arguments. Do not import anything."""
-FORMATS = {
-    "json": 'Reply with exactly one JSON object: {"tool": "run_cell", "args": {"code": "<python>"}}',
-    "fenced": "Reply with exactly one ```python code block and nothing else.",
-}
-GROUPS = ("perception", "grasp", "motion")
-
-
-class Result(dict):
-    """A skill result that also answers result["x"] from its measured values."""
-
-    def __missing__(self, key):
-        measured = dict.get(self, "measured") or {}
-        if key in measured:
-            return measured[key]
-        raise KeyError(key)
+FRAME = np.full((480, 640, 3), 128, np.uint8)  # the head camera's size; the fake objects are not drawn
 
 
 class World:
-    """Objects on a table and two grippers. Positions are (x, y); held objects follow the gripper."""
+    """A fake robot: objects on a table and two grippers. Positions are (x, y); held objects follow the gripper."""
 
-    def __init__(self, objects, fail_first_pick=0, max_calls=60, result_type=dict):
+    def __init__(self, objects, instruction="", check=None, fail_first_pick=0):
         self.objects = {name: list(xy) for name, xy in objects.items()}
         self.arms = {"left": [-0.25, 0.0, 0.95], "right": [0.25, 0.0, 0.95]}
         self.held = {"left": None, "right": None}
-        self.fail_first_pick, self.max_calls, self.result_type = fail_first_pick, max_calls, result_type
-        self.calls = []
+        self.fail_first_pick, self.calls = fail_first_pick, []
+        self.instruction, self.check, self.remaining_steps = instruction, check, 600
 
-    def _log(self, skill, **args):
-        self.calls.append({"skill": skill, "args": args})
-        if len(self.calls) > self.max_calls:
-            raise RuntimeError("call budget exhausted")
+    # ---- what the episode loop reads -----------------------------------------------------------
+    @property
+    def success(self):
+        return bool(self.check and self.check(self))
 
+    ended = success  # the loop looks between router turns, like a simulator that reports success
+
+    @property
+    def step_id(self):
+        return len(self.calls)
+
+    def images(self):
+        return {"cam_high": FRAME}
+
+    # ---- what the fake skills call -------------------------------------------------------------
     def _result(self, ok, why="", **measured):
-        result = self.result_type(ok=ok, measured=measured, why=why)
-        self.calls[-1]["result"] = result
-        return result
+        return {"ok": ok, "measured": measured, "why": why}
 
     def locate_object(self, name):
-        self._log("perception.locate_object", name=name)
+        self.calls.append({"skill": "perception.locate_object", "args": {"name": name}})
+        name = str(name).replace("_", " ").strip().lower()  # a camera-based locator would not care either
         if name not in self.objects:
             return self._result(False, f"no object named {name!r} is visible")
         x, y = self.objects[name]
         return self._result(True, x=x, y=y)
 
     def pick_up(self, x, y, arm="right", height_adjust_m=0.0):
-        self._log("grasp.pick_up", x=x, y=y, arm=arm, height_adjust_m=height_adjust_m)
+        self.calls.append({"skill": "grasp.pick_up", "args": {"x": x, "y": y, "arm": arm,
+                                                             "height_adjust_m": height_adjust_m}})
         if self.held[arm]:
             return self._result(False, f"the {arm} gripper already holds {self.held[arm]}")
         self.arms[arm] = [x, y, 0.95]
@@ -95,7 +90,7 @@ class World:
             self.objects[self.held[arm]] = self.arms[arm][:2]
 
     def move_arm_to(self, arm, x, y, z):
-        self._log("motion.move_arm_to", arm=arm, x=x, y=y, z=z)
+        self.calls.append({"skill": "motion.move_arm_to", "args": {"arm": arm, "x": x, "y": y, "z": z}})
         if not (-0.6 <= x <= 0.6 and -0.5 <= y <= 0.5 and TABLE_Z <= z <= 1.3):
             return self._result(False, "target is outside the workspace; nothing moved")
         self.arms[arm] = [float(x), float(y), float(z)]
@@ -103,7 +98,7 @@ class World:
         return self._result(True)
 
     def move_arm_by(self, arm, dx=0.0, dy=0.0, dz=0.0):
-        self._log("motion.move_arm_by", arm=arm, dx=dx, dy=dy, dz=dz)
+        self.calls.append({"skill": "motion.move_arm_by", "args": {"arm": arm, "dx": dx, "dy": dy, "dz": dz}})
         if max(abs(dx), abs(dy), abs(dz)) > 0.15 + 1e-9:
             return self._result(False, "offsets are limited to 0.15 m per call; nothing moved")
         x, y, z = self.arms[arm]
@@ -112,71 +107,13 @@ class World:
         return self._result(True)
 
     def open_gripper(self, arm):
-        self._log("motion.open_gripper", arm=arm)
+        self.calls.append({"skill": "motion.open_gripper", "args": {"arm": arm}})
         self.held[arm] = None
         return self._result(True)
 
     def where_are_arms(self):
-        self._log("motion.where_are_arms")
+        self.calls.append({"skill": "motion.where_are_arms", "args": {}})
         return self._result(True, left=list(self.arms["left"]), right=list(self.arms["right"]))
-
-
-class Group:
-    def __init__(self, **functions):
-        self.__dict__.update(functions)
-
-
-class Stop(Exception):
-    """The program called exit(); treated as a normal end."""
-
-
-SAFE_BUILTINS = {name: getattr(builtins, name) for name in (
-    "abs", "min", "max", "range", "len", "round", "float", "int", "str", "bool", "list", "dict", "tuple",
-    "enumerate", "zip", "sum", "sorted", "isinstance", "any", "all", "Exception", "ValueError",
-    "KeyError", "TypeError")}
-
-
-def run_code(code, world, tolerant=False):
-    """Run model-written code against the fake world. Returns (error or None, printed lines)."""
-    printed = []
-    try:
-        tree = ast.parse(code)
-    except SyntaxError as error:
-        return f"syntax error on line {error.lineno}: {error.msg}", printed
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.Import, ast.ImportFrom)):
-            names = {alias.name for alias in node.names} if isinstance(node, ast.Import) else {node.module}
-            if not names <= {"math"}:
-                return f"forbidden: import of {sorted(names)}; no imports are available", printed
-        if isinstance(node, ast.While):
-            return "forbidden: while loop; use for ... in range(...)", printed
-        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store) and node.id in GROUPS:
-            return (f"forbidden: line {node.lineno} assigns to {node.id}, which hides the skills; "
-                    f"use another variable name"), printed
-
-    def stop(*reason):
-        if reason:
-            printed.append("stopped: " + " ".join(map(str, reason)))
-        raise Stop
-
-    namespace = {"__builtins__": {**SAFE_BUILTINS, "__import__": lambda name, *a, **k: math,
-                                  "print": lambda *values, **_: printed.append(" ".join(map(str, values)))},
-                 "math": math,
-                 "perception": Group(locate_object=world.locate_object),
-                 "grasp": Group(pick_up=world.pick_up),
-                 "motion": Group(move_arm_to=world.move_arm_to, move_arm_by=world.move_arm_by,
-                                 open_gripper=world.open_gripper, where_are_arms=world.where_are_arms)}
-    if tolerant:
-        namespace["__name__"] = "__main__"
-        namespace["__builtins__"].update(exit=stop, quit=stop, stop=stop)
-    try:
-        exec(compile(tree, "<program>", "exec"), namespace)
-    except Stop:
-        pass
-    except Exception as error:  # the model's code is the thing under test
-        frames = [f for f in traceback.extract_tb(error.__traceback__) if f.filename == "<program>"]
-        return f"{type(error).__name__} on line {frames[-1].lineno if frames else '?'}: {error}", printed
-    return None, printed
 
 
 def at(world, name, x, y, tolerance=0.015):
@@ -184,7 +121,7 @@ def at(world, name, x, y, tolerance=0.015):
 
 
 DATA = {
-    "dev": {
+    "practice": {
         "tables": [{"red cube": (0.20, -0.10), "blue plate": (0.05, 0.20), "green bowl": (-0.20, 0.10)},
                    {"yellow block": (0.12, 0.05), "white tray": (-0.10, 0.25), "black cup": (0.30, 0.15)},
                    {"orange ball": (-0.15, -0.12), "pink dish": (0.22, 0.22), "grey box": (0.00, 0.00)},
@@ -227,7 +164,7 @@ DATA = {
                       "distance.",
         },
     },
-    "heldout": {
+    "second": {
         "tables": [{"wooden spoon": (0.15, 0.08), "steel pot": (-0.12, 0.22), "glass jar": (0.28, -0.14)},
                    {"lime wedge": (-0.08, -0.16), "cutting board": (0.18, 0.24), "salt shaker": (0.26, 0.02)},
                    {"toy car": (0.22, 0.16), "shoe box": (-0.18, 0.12), "tennis ball": (0.04, -0.20)},
@@ -271,11 +208,54 @@ DATA = {
                       "side).",
         },
     },
+    "untouched": {
+        "tables": [{"bread roll": (0.16, -0.12), "wire rack": (-0.14, 0.18), "butter dish": (0.06, 0.26)},
+                   {"chess pawn": (-0.10, -0.08), "game board": (0.22, 0.14), "dice cup": (0.08, -0.18)},
+                   {"usb stick": (0.26, 0.06), "laptop sleeve": (-0.06, 0.24), "desk lamp": (-0.20, 0.04)},
+                   {"paint tube": (0.04, -0.20), "easel tray": (0.20, 0.20), "brush jar": (0.30, 0.08)},
+                   {"bottle cap": (-0.16, 0.14), "recycling tub": (0.12, -0.10), "milk carton": (0.24, 0.22)}],
+        "lifts": [(0.06, "right"), (0.14, "left"), (0.09, "right"), (0.03, "left"), (0.12, "right")],
+        "offsets": [0.09, -0.06, 0.12, -0.09, 0.07],
+        "piles": [(["thimble", "bobbin", "needle case"], "sewing box"),
+                  (["plum", "fig"], "paper bag"),
+                  (["chalk", "crayon", "highlighter", "glue stick"], "art caddy"),
+                  (["hex nut", "cotter pin", "spring"], "magnet dish"),
+                  (["teaspoon", "whisk"], "dish rack")],
+        "spots": [(0.22, -0.14), (0.08, -0.20), (-0.14, -0.10), (0.28, 0.12)], "pile_target": (-0.12, 0.24),
+        "pairs": [(("stamp", "envelope"), ("paper clip", "index card")),
+                  (("grape", "fruit bowl"), ("walnut", "nut tray")),
+                  (("battery", "charger dock"), ("fuse", "fuse box")),
+                  (("bead", "string spool"), ("ribbon", "gift box")),
+                  (("tea bag", "mug coaster"), ("sugar cube", "saucer"))],
+        "pair_spots": [(0.24, 0.08), (0.14, 0.24), (-0.08, -0.14), (-0.22, 0.12)],
+        "failing": [1, 1, 0, 1, 0], "midpoints": 2,
+        "text": {
+            "sequence": "Release whatever the {other} gripper holds by opening it, and then move the {arm} "
+                        "gripper upward by {dz:.2f} m.",
+            "chain": "Get hold of the {item} with the right gripper.",
+            "branch": "Grasp the {item} with the right gripper. Only when that grasp reports failure, make one "
+                      "second attempt using height_adjust_m=-0.01.",
+            "offset": "Carry the {item} with the right gripper to a spot {distance:.2f} m to the {side} of the "
+                      "{target}, keeping the {target}'s y, and let it go there.",
+            "loop": "These things go on the {target}: {items}. Use the right gripper and deliver them one "
+                    "after another.",
+            "retry": "Use the right gripper to grasp the {item}. The first attempt uses height_adjust_m=0.0; "
+                     "after every failed attempt reduce height_adjust_m by 0.01. Make no more than 4 attempts "
+                     "and make no further attempt once one succeeds.",
+            "helper": "Create a function transfer(obj, dest) that grasps `obj` with the right gripper and drops "
+                      "it at the location of `dest`; it returns True only when each skill call inside it "
+                      "reported ok. Use it twice: {a} to the {b}, and {c} to the {d}.",
+            "midpoint": "Carry the {item} with the right gripper to the point midway between the {first} and "
+                        "the {second} and let it go there.",
+            "mirror": "Carry the {item} with the right gripper to the point you get by going from the {second} "
+                      "to the {first} and continuing the same distance beyond the {first}, and let it go there.",
+        },
+    },
 }
 
 
-def cases(split="dev"):
-    """Each case: level, id, objects, request, check(world) -> bool, world options."""
+def cases(split="practice"):
+    """Each case: level, id, objects, request, check(world) -> bool, a reference program, world options."""
     data, text, out = DATA[split], DATA[split]["text"], []
 
     def add(level, ident, objects, request, check, reference, **options):
@@ -344,88 +324,69 @@ def cases(split="dev"):
     return sorted(out, key=lambda case: case["level"])
 
 
-def extract(reply, fmt):
-    reply = re.sub(r"<think>.*?</think>", "", reply, flags=re.S)
-    if fmt == "fenced":
-        blocks = re.findall(r"```(?:python)?\s*\n(.*?)```", reply, flags=re.S)
-        return blocks[0] if len(blocks) == 1 else None
-    for match in re.finditer(r"\{", reply):
-        try:
-            call, _ = json.JSONDecoder().raw_decode(reply[match.start():])
-        except ValueError:
-            continue
-        code = call.get("args", {}).get("code") if isinstance(call, dict) and isinstance(call.get("args"), dict) else None
-        if isinstance(code, str):
-            return code
-    return None
+def build_workspace(router_text, folder, example=None):
+    """A library snapshot for the real loader: the fake skills, the shared notes and the router text under test.
+
+    `example` is an optional style example written with this world's tool names; it is read after the rules.
+    """
+    folder = Path(folder)
+    if folder.exists():
+        shutil.rmtree(folder)
+    shutil.copytree(WORLD / "skills", folder / "skills")
+    shutil.copytree(WORLD / "harness", folder / "harness")
+    shutil.copy(OBSERVATIONS, folder / "harness" / "OBSERVATIONS.md")
+    shutil.copy(router_text, folder / "harness" / "ROUTER.md")
+    if example:
+        shutil.copy(example, folder / "harness" / "ROUTER_EXAMPLE.md")
+    return folder
 
 
-def ask(base_url, model, messages, max_tokens, thinking=False):
-    body = json.dumps({"model": model, "temperature": 0.0, "max_tokens": max_tokens, "messages": messages,
-                       "chat_template_kwargs": {"enable_thinking": thinking}}).encode()
-    request = urllib.request.Request(base_url.rstrip("/") + "/chat/completions", body,
-                                     {"Content-Type": "application/json"})
-    with urllib.request.urlopen(request, timeout=300) as response:
-        answer = json.loads(response.read())
-    choice = answer["choices"][0]
-    return choice["message"]["content"] or "", choice.get("finish_reason"), answer.get("usage", {})
+def run_reference(case, workspace):
+    """Run a case's reference program through the real executor; returns (result, world)."""
+    world = World(case["objects"], check=case["check"], **case["options"])
+    return run_program(world, case["reference"], load_skills(workspace)), world
 
 
-def trace(calls):
-    lines = []
-    for call in calls:
-        args = ", ".join(f"{key}={value!r}" for key, value in call["args"].items())
-        result = call.get("result") or {}
-        lines.append(f"- {call['skill']}({args}) -> ok={result.get('ok')} measured={result.get('measured')} "
-                     f"why={result.get('why')!r}")
-    return "\n".join(lines) or "- (none)"
+class Watched:
+    """Keeps the model's raw replies next to the calls parsed from them."""
+
+    def __init__(self, router):
+        self.router, self.replies = router, []
+
+    def decide(self, system, turn, image_png):
+        call = self.router.decide(system, turn, image_png)
+        self.replies.append(self.router.last_reply)
+        return call
 
 
-def category(outcome):
-    """Group an outcome for the summary: keep the error type, drop line numbers and values."""
-    return re.sub(r" on line \d+.*| of \[.*|; .*|: line .*", "", outcome)
+def first_outcome(turn, passed_first):
+    """Group the first turn for the summary: keep the error type, drop line numbers and values."""
+    if passed_first:
+        return "pass"
+    if turn["call"]["tool"] != "run_program":
+        return turn["call"]["tool"]
+    why = turn.get("result", {}).get("why", "")
+    if why.startswith("nothing ran"):
+        return "rejected before running"
+    match = re.match(r"your program stopped: (\w+)", why)
+    return match.group(1) if match else "wrong result"
 
 
-def run_case(case, options, system, image):
-    """Up to `turns` programs for one case, with the outcome fed back in between."""
-    world = World(case["objects"], result_type=Result if options.runtime == "tolerant" else dict, **case["options"])
-    content = [{"type": "text", "text": f"Task: {case['request']}\nLast result: Start of the episode."}]
-    if image:
-        content.append({"type": "image_url", "image_url": {"url": "data:image/png;base64," + image}})
-    messages = [{"role": "system", "content": system}, {"role": "user", "content": content}]
-    turns, first, seconds, tokens = [], None, 0.0, 0
-    for _ in range(options.turns):
-        started = time.perf_counter()
-        reply, finish, usage = ask(options.base_url, options.model, messages, options.max_tokens, options.thinking)
-        seconds += time.perf_counter() - started
-        tokens += usage.get("completion_tokens") or 0
-        code = extract(reply, options.format)
-        before, printed = len(world.calls), []
-        if finish == "length":
-            outcome = "cut off at the token limit"
-        elif code is None and turns and "DONE" in reply:
-            turns.append({"reply": reply, "outcome": "said DONE"})
-            break
-        elif code is None:
-            outcome = "reply not in the requested format"
-        else:
-            error, printed = run_code(code, world, tolerant=options.runtime == "tolerant")
-            outcome = error or "ran to the end"
-        turns.append({"reply": reply, "outcome": outcome})
-        if first is None:
-            first = outcome if outcome != "ran to the end" else ("pass" if case["check"](world) else "wrong result")
-        made = trace(world.calls[before:])
-        if outcome == "ran to the end":
-            feedback = (f"Program finished.\nPrinted: {printed[-6:]}\nSkill calls it made:\n{made}\n"
-                        f"Reply DONE if the whole task is complete. Otherwise write the next program.")
-        else:
-            feedback = (f"Your program stopped: {outcome}\nSkill calls it made before stopping:\n{made}\n"
-                        f"The robot keeps its current state. Write a corrected program for what is still left, "
-                        f"or reply DONE if the whole task is already complete.")
-        messages += [{"role": "assistant", "content": reply}, {"role": "user", "content": feedback}]
-    return {"level": case["level"], "id": case["id"], "request": case["request"],
-            "passed": bool(case["check"](world)), "first": first, "turns": turns, "seconds": round(seconds, 2),
-            "output_tokens": tokens, "skill_calls": len(world.calls)}
+def run_case(case, options, workspace, folder):
+    world = World(case["objects"], instruction=case["request"], check=case["check"], **case["options"])
+    router = Watched(ChatRouter(options.base_url, options.model, max_tokens=options.max_tokens,
+                                memory_turns=options.memory_turns,
+                                extra_body={"chat_template_kwargs": {"enable_thinking": options.thinking}}))
+    log = Path(folder) / f"{case['id']}.jsonl"
+    episode = run_episode(world, workspace, "probe", router, log, max_calls=options.turns)
+    turns = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    stats = router.router.request_stats()
+    passed = world.success
+    return {"level": case["level"], "id": case["id"], "request": case["request"], "passed": passed,
+            "first": first_outcome(turns[0], passed and len(turns) == 1), "outcome": episode["outcome"],
+            "turns": [{"reply": reply, "result": turn.get("result")} for reply, turn in zip(router.replies, turns)],
+            "seconds": round(stats["http_s"], 2), "output_tokens": stats["output_tokens_reported"] or 0,
+            "skill_calls": len(world.calls)}
 
 
 def main():
@@ -433,27 +394,24 @@ def main():
     parser.add_argument("--base-url", required=True)
     parser.add_argument("--model", required=True)
     parser.add_argument("--out", required=True)
-    parser.add_argument("--harness", required=True, help="text file placed at the top of the system prompt")
-    parser.add_argument("--format", choices=list(FORMATS), default="fenced")
-    parser.add_argument("--runtime", choices=["strict", "tolerant"], default="strict",
-                        help="tolerant: result['x'] reads measured['x'], __name__ is defined, stop(why)/exit() end quietly")
-    parser.add_argument("--split", choices=list(DATA), default="dev")
-    parser.add_argument("--turns", type=int, default=1, help="programs allowed per case, with feedback in between")
-    parser.add_argument("--image", default=None, help="a head-camera PNG to attach, as in a real router turn")
-    parser.add_argument("--max-tokens", type=int, default=1500)
+    parser.add_argument("--router-text", required=True, help="the ROUTER.md under test")
+    parser.add_argument("--example", help="a style example in this world's tool names, shown after the rules")
+    parser.add_argument("--split", choices=list(DATA), default="practice")
+    parser.add_argument("--turns", type=int, default=1, help="router turns allowed per case")
+    parser.add_argument("--memory-turns", type=int, default=0, help="earlier turns of the case shown to the model")
+    parser.add_argument("--max-tokens", type=int, default=1200)
     parser.add_argument("--thinking", action="store_true", help="let the model reason before it answers")
     options = parser.parse_args()
     out = Path(options.out)
     out.mkdir(parents=True, exist_ok=True)
-    harness = Path(options.harness).read_text(encoding="utf-8").strip()
-    system = f"{harness}\n\n# Tools\n{SKILLS}\n\n{RULES}\n\n{FORMATS[options.format]}"
-    image = base64.b64encode(Path(options.image).read_bytes()).decode() if options.image else None
+    workspace = build_workspace(options.router_text, out / "workspace", options.example)
+    (out / "episodes").mkdir(exist_ok=True)
     rows = []
     with (out / "replies.jsonl").open("w", encoding="utf-8", buffering=1) as log:
         for case in cases(options.split):
-            row = run_case(case, options, system, image)
+            row = run_case(case, options, workspace, out / "episodes")
             rows.append(row)
-            log.write(json.dumps(row) + "\n")
+            log.write(json.dumps(row, default=str) + "\n")
             print(f"{case['id']:10} {'PASS' if row['passed'] else 'fail'}  first: {row['first']}", flush=True)
     levels, first_failures = {}, collections.Counter()
     for row in rows:
@@ -462,9 +420,10 @@ def main():
         cell["pass"] += row["passed"]
         cell["first_try_pass"] += row["first"] == "pass"
         if row["first"] != "pass":
-            first_failures[category(row["first"])] += 1
+            first_failures[row["first"]] += 1
     summary = {"config": {key: getattr(options, key) for key in
-                          ("model", "harness", "format", "runtime", "split", "turns", "max_tokens", "thinking", "image")},
+                          ("model", "router_text", "example", "split", "turns", "memory_turns", "max_tokens",
+                           "thinking")},
                "pass": sum(row["passed"] for row in rows), "first_try_pass": sum(r["first"] == "pass" for r in rows),
                "total": len(rows), "levels": levels, "first_try_failures": dict(first_failures.most_common()),
                "mean_seconds": round(sum(r["seconds"] for r in rows) / len(rows), 2),

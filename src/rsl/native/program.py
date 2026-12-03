@@ -104,11 +104,13 @@ class ScriptedRouter:
 class ChatRouter:
     """A small model behind an OpenAI-compatible /chat/completions endpoint (llama.cpp, vLLM, sglang)."""
 
-    def __init__(self, base_url, model, api_key=None, temperature=0.0, max_tokens=512, timeout_s=120, retries=2,
-                 extra_body=None):
+    def __init__(self, base_url, model, api_key=None, temperature=0.0, max_tokens=1200, timeout_s=120, retries=2,
+                 extra_body=None, memory_turns=0):
         self.base_url, self.model, self.api_key = base_url.rstrip("/"), model, api_key
         self.temperature, self.max_tokens, self.timeout_s, self.retries = temperature, max_tokens, timeout_s, retries
         self.extra_body = dict(extra_body or {})  # e.g. {"chat_template_kwargs": {"enable_thinking": false}}
+        # One router serves one episode. It can show the model its own last few turns, as text without images.
+        self.memory_turns, self.past, self.last_reply = memory_turns, [], ""
         self.requests = 0
         self.request_seconds = 0.0
         self.reported_usage = 0
@@ -146,11 +148,15 @@ class ChatRouter:
         if image_png is not None:
             content.append({"type": "image_url", "image_url": {
                 "url": "data:image/png;base64," + base64.b64encode(image_png).decode()}})
-        messages = [{"role": "system", "content": system}, {"role": "user", "content": content}]
+        messages = [{"role": "system", "content": system}]
+        for earlier_turn, earlier_reply in self.past[len(self.past) - self.memory_turns:]:
+            messages += [{"role": "user", "content": earlier_turn}, {"role": "assistant", "content": earlier_reply}]
+        messages.append({"role": "user", "content": content})
         for _ in range(self.retries + 1):
-            reply = self._post(messages)
+            reply = self.last_reply = self._post(messages)
             call = parse_call(reply)
             if call is not None:
+                self.past.append((turn, reply))
                 return call
             messages += [{"role": "assistant", "content": reply},
                          {"role": "user", "content": "Reply with exactly one ```python code block."}]
@@ -229,8 +235,8 @@ def run_episode(robot, workspace, task, router, log_path, max_calls=20, camera="
         return call
 
     dispatch = {alias: traced(fn, skills[fn]) for alias, fn in tools.items()}
-    last = "Start of the episode."
-    calls, outcome = 0, "call budget exhausted"
+    last = "Nothing has run yet."
+    calls, outcome, acted = 0, "call budget exhausted", False
     with Path(log_path).open("w", encoding="utf-8", buffering=1) as log:
         while calls < max_calls and not robot.ended:
             turn = turn_text(robot.instruction, note, robot.remaining_steps, last)
@@ -252,12 +258,16 @@ def run_episode(robot, workspace, task, router, log_path, max_calls=20, camera="
                 except (SyntaxError, ValueError) as error:
                     res = {"ok": False, "measured": {}, "why": f"nothing ran; fix your program: {error}"}
                 except Finish as finish:
-                    outcome = f"{finish.tool}: {json.dumps({'text': finish.text})}"
-                    log.write(json.dumps({"call": call, "result": {"ok": True, "measured": {}, "why": outcome},
-                                          "decide_s": decide_s, "executed_skills": executed,
-                                          "skill_s": time.perf_counter() - clock, "step": robot.step_id},
-                                         default=str) + "\n")
-                    break
+                    if finish.tool == "done" and not acted:
+                        res = {"ok": False, "measured": {}, "why": "done() refused: no tool has run in this "
+                               "episode. Send the program that does the task."}
+                    else:
+                        outcome = f"{finish.tool}: {json.dumps({'text': finish.text})}"
+                        log.write(json.dumps({"call": call, "result": {"ok": True, "measured": {}, "why": outcome},
+                                              "decide_s": decide_s, "executed_skills": executed,
+                                              "skill_s": time.perf_counter() - clock, "step": robot.step_id},
+                                             default=str) + "\n")
+                        break
                 except EpisodeEnded as ended:
                     res = {"ok": robot.success, "measured": {}, "why": f"episode ended: {ended}"}
             elif name not in tools:
@@ -271,6 +281,7 @@ def run_episode(robot, workspace, task, router, log_path, max_calls=20, camera="
                     res = {"ok": robot.success, "measured": {}, "why": f"episode ended: {ended}"}
                 except TypeError as error:
                     res = {"ok": False, "measured": {}, "why": f"bad arguments for {name}: {error}"}
+            acted = acted or bool(executed)
             last = json.dumps(res, default=str)
             log.write(json.dumps({"call": call, "result": res, "decide_s": decide_s, "executed_skills": executed,
                                   "skill_s": time.perf_counter() - clock, "step": robot.step_id}, default=str) + "\n")

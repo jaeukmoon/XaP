@@ -137,6 +137,16 @@ def test_conditional_cell_records_only_dispatched_skills_at_episode_end(workspac
     assert "executed_skills" not in turn["result"]
 
 
+def test_done_is_refused_until_a_tool_has_run(workspace, tmp_path):
+    done = parse_call("```python\ndone('finished')\n```")
+    lift = parse_call("```python\nmotion.move_arm_by(arm='right', dz=0.02)\n```")
+    log = tmp_path / "router.jsonl"
+    result = run_episode(Robot(FakeRPC(), "e"), workspace, "fixture", ScriptedRouter([done, lift, done]), log)
+    turns = [json.loads(line) for line in log.read_text().splitlines()]
+    assert "done() refused" in turns[0]["result"]["why"] and turns[1]["result"]["ok"]
+    assert result["calls"] == 3 and result["outcome"].startswith("done") and not result["success"]
+
+
 def test_router_http_usage_includes_invalid_reply_retry(monkeypatch):
     import io
     from rsl.native.program import ChatRouter
@@ -154,3 +164,38 @@ def test_router_http_usage_includes_invalid_reply_retry(monkeypatch):
     stats = router.request_stats()
     assert stats["requests"] == stats["requests_with_token_usage"] == 2
     assert (stats["input_tokens_reported"], stats["output_tokens_reported"]) == (24, 6)
+
+
+def test_router_memory_shows_earlier_turns_as_text_only(monkeypatch):
+    import io
+    from rsl.native.program import ChatRouter
+
+    sent = []
+
+    def respond(request, timeout):
+        sent.append(json.loads(request.data)["messages"])
+        reply = "```python\nprint(%d)\n```" % len(sent)
+        return io.BytesIO(json.dumps({"choices": [{"message": {"content": reply}}]}).encode())
+
+    monkeypatch.setattr("rsl.native.program.urllib.request.urlopen", respond)
+    for memory_turns, expected_roles in ((0, ["system", "user"]), (1, ["system", "user", "assistant", "user"])):
+        sent.clear()
+        router = ChatRouter("http://localhost.invalid", "test", memory_turns=memory_turns)
+        for turn in ("first", "second", "third"):
+            router.decide("system", turn, b"png")
+        assert [m["role"] for m in sent[-1]] == expected_roles
+        assert sent[-1][-1]["content"][0]["text"] == "third"
+    assert sent[-1][1]["content"] == "second" and "print(2)" in sent[-1][2]["content"]
+
+
+@pytest.mark.parametrize("library", ["seeds/task-naive", "library"])
+def test_shipped_style_example_runs_with_its_own_tools(library):
+    from rsl.native.cell import run_program
+
+    example = ROOT / library / "harness" / "ROUTER_EXAMPLE.md"
+    if not example.exists():
+        pytest.skip("this library ships no style example")
+    call = parse_call(example.read_text(encoding="utf-8"))
+    result = run_program(Robot(FakeRPC(), "e"), call["args"]["code"], load_skills(ROOT / library))
+    assert result["ok"] and "your program stopped" not in result["why"], result["why"]
+    assert len(result["measured"]["calls"]) >= 2 and all(c["ok"] for c in result["measured"]["calls"])

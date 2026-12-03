@@ -32,6 +32,62 @@ content. `HANDOFF.md` holds procedures; this file holds what happened and what w
 
 ## Log (newest first)
 
+### 2026-12-03 21:20 KST, Home Windows DESKTOP-IJSE4FQ
+
+**Camera-only geometry and pointing skills added to the task-naive seed (user: no extra models, plain skills).**
+
+- New in `seeds/task-naive/skills`: `robot_io.point_at(camera, target)` (the same Qwen points on a 0-1000
+  scale, then re-reads a 3x enlarged crop), `camera_calibration.world_to_pixel`, `triangulate` (two cameras,
+  refuses when the rays pass more than 0.03 m apart) and `wrist_view_pose` (arm pose that aims a wrist camera
+  at a point from 0.25 m). Own implementation of standard geometry on the existing calibration model; the
+  idea comes from HexaShell and Auriga, no code was copied. Tests: `tests/test_seed_geometry_skills.py`.
+- Pointing check on a saved head frame (general_pickup layout 0): 7 of 7 named objects pointed on the object,
+  an absent object answered null. The refined point was nearer the object centre than the first answer.
+- Simulator check, one scripted episode (`runs/seed_geometry_check/layout0`, general_pickup layout 0, 124 s):
+  wrist view poses at elevation 45/60/75 degrees were all reached within 3 mm; the target appeared within
+  about 20 px of the wrist image centre; three independent head+wrist triangulations of the baseball agreed
+  within 4 mm ([0.2734, 0.0413, 0.788], [0.2750, 0.0380, 0.7906], [0.2752, 0.0375, 0.791]), ray gaps
+  0.2 to 5.6 mm. Ground truth was not read (observation rule), so absolute error is unverified.
+- The measured end-effector position is the wrist link, not the fingertips: it projects about 90 px below
+  where the gripper appears in the head image (same column). Grasp skills must add the finger offset.
+- Table height is not part of the current observation protocol, so height has to come from two views.
+- Runtime guards added after measuring in the real loop: `done()` is refused before any tool has run and
+  ignored inside a program that also called tools; first-turn text is "Nothing has run yet."; router memory
+  of earlier turns exists as an option (`memory_turns`) and made no difference (61/80 with and without).
+
+### 2026-12-03 21:10 KST, Home Windows DESKTOP-IJSE4FQ
+
+**Sources for stronger camera-only base tools (user request). Nothing ported yet.**
+
+Read from the public READMEs and prompt/docs files on 2026-12-03; no code was cloned or run, Windows use is
+unverified. Both harnesses are Linux and built for frontier models; only their geometry ideas/modules are of
+interest here.
+
+- HexaShell (github.com/HexaFuture/HexaShell, Apache-2.0, arXiv 2610.23479): RoboDojo, same robot and cameras.
+  14 general calls: motion `goto` (with `dry_run`), `gripper`, `home`, `wait`; perception `look` (grid, crop,
+  zoom, marks), `find`, `measure`, `to_world`, `to_pixel`; state `task`, `state`, `things`, `image`, `camera`.
+  Its RoboDojo prompt states there is no depth camera: positions come from pictures plus camera models.
+  `to_world(cam, pixel, z=plane | pair=second view)`, `to_pixel` to check a point by projecting it back.
+  Their ablation (420 RoboDojo episodes, GPT-6-Astra, no skills): full 67.8%, without SAM3 and geometry calls
+  but with camera models 63.2%, SAM3 without geometry 41.8%, pictures only 40.2%. So pixel-to-3D through
+  calibration is the tool that matters; SAM3 outlines add little. Usable files for us: `hexashell/geometry.py`,
+  `hexashell/vision/cameras.py`, `overlay.py`; `find`/`measure` need SAM3 and are out at home.
+  Reported advice: read pixels from an enlarged crop (about twice as precise; the grid does not help), measure
+  again with a wrist camera hovering about 25 cm above (two views settle to 1-2 mm).
+  Unmodified Qwen3.8-27B in this harness: 13.1% on RoboDojo (35.7% after fine-tuning on harness episodes).
+- Auriga (github.com/lose4578/Auriga, MIT, arXiv 2611.01112): RoboDojo default backend, 57.7% success with a
+  frontier model. Tools: `geometry_query` (stereo triangulation, pixel-to-plane), `stereo_guide` (draws the
+  epipolar line of a chosen pixel in the second camera so the model can pick the matching pixel),
+  `robotic_view` (arm pose that puts a wrist camera at a wanted viewpoint), `vision_compare` (before/after
+  image change), `robot_contact_overlay`, action preview before execution. Depth, SAM 3.1 and a VGGT height
+  service exist but are optional and not needed for RoboDojo.
+- CaP-X (github.com/capgym/cap-x, MIT, arXiv 2603.22435, ICML 2026): benchmark tiers from high-level macros
+  down to atomic primitives; scores fall as primitives get lower-level. Its perception servers are SAM3,
+  ContactGraspNet (depth) and OWL-ViT; only the OWL-ViT detector fits the camera-only rule.
+- Candidate additions to the task-naive seed, in order: (1) look with crop/zoom, (2) two-view triangulation
+  and reprojection check, (3) wrist-camera hover pose, (4) motion dry-run and gripper holding width,
+  (5) before/after image difference. Open point for the user: these change what the 0-task seed contains.
+
 ### 2026-12-03 19:30 KST, Home Windows DESKTOP-IJSE4FQ
 
 **Repo base decision: stay on this repo for home skill-distillation tests.**

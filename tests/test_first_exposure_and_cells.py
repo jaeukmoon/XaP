@@ -61,8 +61,12 @@ def test_program_errors_name_the_line_and_what_already_ran():
     assert "more than 3 tool calls" in budget["why"] and len(budget["measured"]["calls"]) == 3
     assert "ran too long" in run_program(None, "for i in range(10**7):\n    pass", tools)["why"]
     with pytest.raises(Finish) as finish:
-        run_program(None, "motion.reach(x=2)\ndone('reached')\nmotion.reach(x=3)", tools)
-    assert (finish.value.tool, finish.value.text) == ("done", "reached") and calls[-1] == 2
+        run_program(None, "print('checked the last results')\ndone('reached')", tools)
+    assert (finish.value.tool, finish.value.text) == ("done", "reached")
+    unseen = run_program(None, "motion.reach(x=2)\ndone('reached')\nmotion.reach(x=3)", tools)
+    assert unseen["ok"] and calls[-1] == 2 and "done() was ignored" in unseen["measured"]["printed"][-1]
+    with pytest.raises(Finish):
+        run_program(None, "motion.reach(x=2)\ngive_up('no tool fits')", tools)
 
 
 def test_first_exposure_precedes_review_and_uses_only_next_task(tmp_path):

@@ -149,9 +149,11 @@ The single-task pickup audit and release rule belong to the previous pilot. Its 
    on seed-0 layouts 10-14. Keep those results out of the review packet. Stack-block experience informed
    the initial grasp and is excluded from clean first-exposure aggregates. Practice the new task on
    layouts 0-2 and compare proposals on layouts 5-9 of seen tasks. Save libraries after tasks 10 and 24.
-7. The native Qwen router can either call one skill or submit an episode-local `run_cell(code)` with up to
-   four named skill calls, optional success/failure guards and previous measurements. Qwen can revise its
-   next cell after receiving feedback. Only train reviewers change the persistent shared library.
+7. Each turn the native Qwen router replies with one fenced Python program that calls the listed skills
+   (`rsl.native.cell.run_program`: checked before anything moves, at most 30 skill calls, no imports beyond
+   math/json/re, no `while`). The program's calls, printed lines and any error come back next turn, so Qwen
+   can send a corrected program. Compare router texts with `tools/router_code_probe.py` before spending
+   simulator time. Only train reviewers change the persistent shared library.
 8. At final evaluation, compare frozen pickup and final libraries on identical held-out cases. Keep
    diagnostics separate. Do not seed the library with public solutions to held-out RoboDojo tasks.
 
