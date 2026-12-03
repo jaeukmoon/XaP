@@ -28,6 +28,9 @@ class Rig:
     def images(self):
         return {name: np.zeros((480, 640, 3), np.uint8) for name in ("cam_high", "cam_left_wrist", "cam_right_wrist")}
 
+    def opening(self, arm):
+        return 1.0
+
     def png(self, camera="cam_high"):
         return b"whole frame"
 
@@ -165,3 +168,18 @@ def test_locate_measures_a_thing_from_two_views_and_moves_an_arm_only_when_neede
     blocked = skills["measure.locate"](stuck, "the cup")
     assert not blocked["ok"] and "could not reach a view" in blocked["why"] and stuck.moves == ["right"] * 2
     assert blocked["measured"]["arm_moved"] is None
+
+
+def test_arm_tools_read_and_move_the_grasp_point_between_the_fingers(skills):
+    scene = Scene(skills, [0.0, 0.0, 0.8])
+    start = skills["robot_io.arm_state"](scene, "right")["measured"]
+    assert start["position"] == pytest.approx([0.3, -0.352 + 0.15, 0.9215], abs=1e-3)    # 0.15 m ahead of the wrist
+    assert start["pointing"] == pytest.approx([0, 1, 0], abs=1e-3)
+    assert skills["robot_io.move_arm"](scene, "right", 0.2, 0.0, 0.85, pointing="down")["ok"]
+    assert scene.pose("right")[0] == pytest.approx([0.2, 0.0, 1.0], abs=1e-3)            # the wrist is above the point
+    down = skills["robot_io.arm_state"](scene, "right")["measured"]
+    assert down["position"] == pytest.approx([0.2, 0.0, 0.85], abs=1e-3) and down["pointing"] == pytest.approx([0, 0, -1], abs=1e-3)
+    assert skills["robot_io.move_arm"](scene, "right", 0.2, 0.0, 0.95)["ok"]              # keeps pointing down
+    assert scene.pose("right")[0] == pytest.approx([0.2, 0.0, 1.1], abs=1e-3)
+    assert not skills["robot_io.move_arm"](scene, "right", 0.2, 0.0, 0.9, pointing="up")["ok"]
+    assert not skills["robot_io.move_arm"](scene, "middle", 0.2, 0.0, 0.9)["ok"]

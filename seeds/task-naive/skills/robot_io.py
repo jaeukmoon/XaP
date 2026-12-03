@@ -6,20 +6,40 @@ import zlib
 
 import numpy as np
 
+# The grasp point is the middle between the finger pads. Read from the head camera view of the open gripper
+# at the start pose with the fixed calibration: the fingertips appear 0.16 m ahead of the wrist link along
+# its forward axis, the middle of the pads about 0.15 m.
+GRASP_AHEAD_M = 0.15
+POINTING = {"forward": [0.70711, 0.0, 0.0, 0.70711], "down": [0.5, -0.5, 0.5, 0.5]}
+
+
+def _forward(wxyz):
+    """Unit vector the gripper points along, in the world frame."""
+    w, x, y, z = np.asarray(wxyz, float) / np.linalg.norm(wxyz)
+    return np.array([1 - 2*(y*y + z*z), 2*(x*y + w*z), 2*(x*z - w*y)])
+
+
 def arm_state(robot, arm):
-    """Read one arm. measured: position [x, y, z], wxyz, opening (0 closed to 1 open)."""
+    """Read one arm. measured: position [x, y, z] of the grasp point between the fingers, pointing [x, y, z] direction, opening (0 closed to 1 open)."""
     if arm not in ("left", "right"):
         return {"ok": False, "measured": {}, "why": "select left or right"}
-    position, orientation = robot.pose(arm)
-    return {"ok": True, "measured": {"position": position.tolist(), "wxyz": orientation.tolist(),
-                                     "opening": robot.opening(arm)}, "why": "measured arm state"}
+    wrist, wxyz = robot.pose(arm)
+    forward = _forward(wxyz)
+    return {"ok": True, "measured": {"position": (wrist + GRASP_AHEAD_M * forward).round(4).tolist(),
+                                     "pointing": forward.round(3).tolist(), "opening": robot.opening(arm)},
+            "why": "measured arm state"}
 
 
-def move_arm(robot, arm, x, y, z, wxyz=None):
-    """Move the wrist of one arm to a point in metres; the fingers reach beyond the wrist. measured: position, error_m, steps."""
-    if arm not in ("left", "right"):
-        return {"ok": False, "measured": {}, "why": "select left or right"}
-    return robot.move_eef(arm, [x, y, z], quaternion_wxyz=wxyz)
+def move_arm(robot, arm, x, y, z, pointing=None):
+    """Move the grasp point between the fingers of one arm to a point in metres; pointing "down" or "forward" turns the gripper, left out it keeps its direction. measured: position, error_m, steps."""
+    if arm not in ("left", "right") or pointing not in (None, *POINTING):
+        return {"ok": False, "measured": {}, "why": 'select left or right; pointing is "down", "forward" or left out'}
+    wxyz = POINTING[pointing] if pointing else robot.pose(arm)[1].tolist()
+    forward = _forward(wxyz)
+    moved = robot.move_eef(arm, (np.array([x, y, z], float) - GRASP_AHEAD_M * forward).tolist(), quaternion_wxyz=wxyz)
+    if "position" in moved["measured"]:
+        moved["measured"]["position"] = (np.asarray(moved["measured"]["position"]) + GRASP_AHEAD_M * forward).round(4).tolist()
+    return moved
 
 
 def set_gripper(robot, arm, closed):
