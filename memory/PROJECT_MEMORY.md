@@ -32,6 +32,25 @@ content. `HANDOFF.md` holds procedures; this file holds what happened and what w
 
 ## Log (newest first)
 
+### 2026-12-03 22:05 KST, Home Windows DESKTOP-IJSE4FQ
+
+**Seed arm tools now work on the grasp point between the fingers (user request); first learning round started.**
+
+- `robot_io.arm_state` reports and `move_arm` moves the point 0.15 m ahead of the wrist link along the
+  gripper's forward axis; `move_arm(..., pointing="down" | "forward")` turns the gripper (wrist quaternions
+  [0.5, -0.5, 0.5, 0.5] and [0.707, 0, 0, 0.707], the latter is the start pose). Commit 184d331.
+- Where 0.15 m comes from: marks every 2 cm along the wrist's forward axis were projected into a saved head
+  frame of the start pose with the fixed calibration; the open fingertips sit at the 0.16 m mark. This is
+  self-observation of the robot, not task experience. Uncertainty about 1 cm.
+- Check: a scripted program on the seed tools only (locate, move above pointing down, move down, close,
+  lift) succeeded on general_pickup layout 0: native success, score 1.0, 104 of 200 steps. The descent
+  stopped 8 mm short on the table and reported not-reached, yet the grasp held (opening 0.353).
+- One learning round started 22:05: `config/first-task-round.local.yaml`, sequential, iterations 1, task
+  general_pickup, router Qwen3.5-9B, reviewer Opus through the claude CLI (full path to `claude.cmd`;
+  the bare name is not found by subprocess on Windows), run dir `runs/agentic-v2/first_task_round_1`.
+  Episodes: 5 before practice (layouts 10-14), 5 practice (0-4), then 5 + 5 on layouts 5-9 for the
+  library before and after the reviewer's change.
+
 ### 2026-12-03 21:50 KST, Home Windows DESKTOP-IJSE4FQ
 
 **Task-naive seed composed with five router tools; size limits added; zero-shot settings compared.**
