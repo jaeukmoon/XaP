@@ -32,6 +32,28 @@ content. `HANDOFF.md` holds procedures; this file holds what happened and what w
 
 ## Log (newest first)
 
+### 2026-12-03 18:00 KST, Home Windows DESKTOP-IJSE4FQ
+- Survey of candidate base repos (user request; read-only, numbers from READMEs/PRs via summaries, unverified
+  unless noted). No candidate is verified on native Windows; none has a task-level train/test split.
+  - PyRUA-Lean (github.com/DAGroup-PKU/PyRUA-Lean, Apache-2.0, arXiv 2610.01939): RoboDojo through an XPolicyLab
+    adapter, runtime codex/claude/openai (any chat-completions endpoint), `robo.move_to/set_gripper/locate/...`
+    API, pure-Python sandbox. The model writes a Python cell per turn; no cross-task skill library. Best runtime base.
+  - KnowinAgent-for-RoboDojo (github.com/Robo-Harness/KnowinAgent-for-RoboDojo, Apache-2.0, arXiv 2612.01893):
+    practice -> review -> freeze pipeline, `knowledge/<task>/SKILL.md + skill.py`, shared library, mock backend with
+    CPU tests. Skills are per task. Closest to our skill-refinement stage.
+  - uni-robot-agent (github.com/Open-RUA/uni-robot-agent, MIT): open-model baseline, markdown skills only.
+  - AMP1: closest overall on Linux (shared workspace, evaluate a frozen workspace with another model).
+  - RAX: RoboDojo supported, but actors are a coding CLI or an LLM-free program; no slot for a skill-selecting model.
+  - GO-3 Nano program policy: not a standalone repo; unmerged XPolicyLab PR #214, one hand-built program per task,
+    no LLM at run time. Reference only (`gm/lib`, workflow rules).
+  - Not usable: ASPIRE/Skeptic, GaP, RATs (no RoboDojo); RegHarness, LEAP, Harness2, UniCraft (no code).
+  - Reference designs: OrimaPI router contract (`{"skill_id", "reason"}`, XPolicyLab PR #236, licence unclear);
+    Skill-RSI "Compile Once, Run Cheap" (github.com/Orillusion/embodied-skill-rsi, RoboTwin only): strong model
+    writes and qualifies frozen skills, a cheap model calls them (DeepSeek-flash 147/150).
+- Structural note: XPolicyLab (github.com/XPolicyLab/XPolicyLab) splits the simulator client and the policy server
+  over a websocket, so a policy/harness process could run in WSL2 or on Linux while Isaac Sim runs on Windows.
+  Not tested here. No decision yet on switching the base.
+
 ### 2026-12-03 17:40 KST, Home Windows DESKTOP-IJSE4FQ
 - Portability rule added to `rsl check` (user request): skill files may not use private `robot._...` attributes or
   import transport/runtime modules (rsl, socket, subprocess, msgpack, urllib, requests, http, ctypes,
