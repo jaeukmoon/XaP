@@ -198,8 +198,29 @@ class NativeBackend:
     def run(self, tasks, corpus, episodes, workspace, output, first_layout=0):
         eval_seed = eval_seed_of(corpus)
         from .native.experiment_metadata import export
-        results = [self.run_one(task, eval_seed, layout, workspace, Path(output) / task / f"{layout:04d}")
-                   for task in tasks for layout in range(first_layout, first_layout + episodes)]
+        results, invalid = [], []
+        for task in tasks:
+            for layout in range(first_layout, first_layout + episodes):
+                # Two failures happen before the policy has acted, so a fresh simulator tries once more:
+                # RoboDojo cannot settle some cluttered layouts at reset ("UnStableError"), and the simulator
+                # sometimes hangs while starting. A layout that is unstable twice is recorded as invalid and
+                # left out, for every library scored on this batch alike; a second start-up hang stops the batch.
+                for attempt, folder in enumerate((Path(output) / task, Path(output) / "reset_retry" / task), 1):
+                    try:
+                        results.append(self.run_one(task, eval_seed, layout, workspace, folder / f"{layout:04d}"))
+                        break
+                    except (RuntimeError, TimeoutError) as error:
+                        unstable = "UnStableError" in str(error)
+                        if not unstable and not isinstance(error, TimeoutError):
+                            raise
+                        if attempt == 2 and not unstable:
+                            raise
+                        if attempt == 2:
+                            invalid.append({"task": task, "layout": layout, "reason": "scene unstable at reset twice"})
+            if not any(result.task == task for result in results):
+                raise RuntimeError(f"INSUFFICIENT_DATA: no layout of {task} could be reset under {output}")
+        if invalid:
+            (Path(output) / "invalid_layouts.json").write_text(json.dumps(invalid, indent=2), encoding="utf-8")
         if results:
             export(Path(output), Path(output) / "metadata")
         return results

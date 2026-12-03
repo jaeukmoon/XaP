@@ -159,6 +159,54 @@ def test_failed_program_sent_again_unchanged_is_not_run_twice(workspace, tmp_pat
     assert turns[2]["result"]["ok"] and turns[3]["result"]["ok"]      # a program that works may be sent again
 
 
+def test_batch_retries_an_unstable_scene_reset_once(monkeypatch, tmp_path):
+    from rsl.backends import EpisodeResult, NativeBackend
+
+    monkeypatch.setattr("rsl.native.experiment_metadata.export", lambda *paths: None)
+    backend = NativeBackend({}, {"kind": "scripted", "calls": []})
+    attempts = []
+
+    def run_one(task, eval_seed, layout, workspace, output):
+        attempts.append(Path(output).relative_to(tmp_path).as_posix())
+        if layout == 5 and len(attempts) == 1:
+            raise RuntimeError("UnStableError: All scene Unstable Error!")
+        return EpisodeResult(task, layout, True, 1.0, 1, 1.0, str(output))
+
+    monkeypatch.setattr(backend, "run_one", run_one)
+    results = backend.run(["general_pickup"], "robodojo-seed0", 2, tmp_path / "ws", tmp_path, first_layout=5)
+    assert [r.layout for r in results] == [5, 6]
+    assert attempts == ["general_pickup/0005", "reset_retry/general_pickup/0005", "general_pickup/0006"]
+
+    def never_five(task, eval_seed, layout, workspace, output):
+        if layout == 5:
+            raise RuntimeError("UnStableError: All scene Unstable Error!")
+        return EpisodeResult(task, layout, True, 1.0, 1, 1.0, str(output))
+
+    monkeypatch.setattr(backend, "run_one", never_five)
+    (tmp_path / "second").mkdir()
+    kept = backend.run(["general_pickup"], "robodojo-seed0", 2, tmp_path / "ws", tmp_path / "second", first_layout=5)
+    assert [r.layout for r in kept] == [6]          # the layout that cannot be reset is left out and recorded
+    assert json.loads((tmp_path / "second/invalid_layouts.json").read_text())[0]["layout"] == 5
+    with pytest.raises(RuntimeError, match="INSUFFICIENT_DATA"):
+        backend.run(["general_pickup"], "robodojo-seed0", 1, tmp_path / "ws", tmp_path / "second", first_layout=5)
+    hangs = []
+
+    def hang_once(task, eval_seed, layout, workspace, output):
+        hangs.append(layout)
+        if len(hangs) == 1:
+            raise TimeoutError("Simulator not ready after 600s")
+        return EpisodeResult(task, layout, True, 1.0, 1, 1.0, str(output))
+
+    monkeypatch.setattr(backend, "run_one", hang_once)
+    assert len(backend.run(["general_pickup"], "robodojo-seed0", 1, tmp_path / "ws", tmp_path / "hang")) == 1
+    monkeypatch.setattr(backend, "run_one", lambda *a: (_ for _ in ()).throw(TimeoutError("Simulator not ready")))
+    with pytest.raises(TimeoutError):
+        backend.run(["general_pickup"], "robodojo-seed0", 1, tmp_path / "ws", tmp_path / "hang_twice")
+    monkeypatch.setattr(backend, "run_one", lambda *a: (_ for _ in ()).throw(RuntimeError("simulator crashed")))
+    with pytest.raises(RuntimeError, match="simulator crashed"):
+        backend.run(["general_pickup"], "robodojo-seed0", 1, tmp_path / "ws", tmp_path / "third")
+
+
 def test_router_http_usage_includes_invalid_reply_retry(monkeypatch):
     import io
     from rsl.native.program import ChatRouter

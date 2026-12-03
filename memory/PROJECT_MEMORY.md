@@ -32,6 +32,31 @@ content. `HANDOFF.md` holds procedures; this file holds what happened and what w
 
 ## Log (newest first)
 
+### 2026-12-04 00:40 KST, Home Windows DESKTOP-IJSE4FQ
+
+**First learning round on general_pickup (Qwen router, Opus reviewer): success stayed 0; grasps appeared.**
+
+- Remote named by the user: https://github.com/jaeukmoon/XaP (public), branch main.
+- Run `runs/agentic-v2/first_task_round_1`. Zero-shot seed: before practice 0/5, practice 0/5, score 0.
+  Qwen copied "z + 0.10" from the style example and closed the gripper in the air every time.
+- Opus proposal (static check passed, 6 tools, 3849 harness characters): `skills/manipulate.py`
+  `pick_up(target, lift_m)` (locate, open, hover, descend, close, check opening, lift, one retry), task
+  profile exposing only pick_up, example and rules updated, LESSONS.md.
+- Gate, layouts 6-9 (layout 5 is invalid: scene unstable at reset every time, left out for both):
+  before 0/4, after 0/4, score 0 on both. After the change 3 of 4 episodes grasped and lifted the object
+  0.088 to 0.093 m; the task needs 0.10 m. The skill accepts a move that stops within 0.015 m, so the lift
+  ends short. The gate would have accepted this proposal (0 vs 0, no gain required).
+- My check of a one-line lift fix (lift 0.02 m higher, 5 mm tolerance; `gate_run4/lift_fix_check`): 0 of 2,
+  one more lost to a start-up hang. On the same layout the same skill grasped in one run and closed on
+  nothing twice in the next; reach above the object also failed where it had worked. Grasping is not
+  repeatable yet, so the lift height is not the only cause. Not confirmed as a fix.
+- The reviewer could not run the simulator and said so; it tested on a fake robot only.
+- Infrastructure: the learn command stopped at the gate on layout 5; the gate was finished with a resume
+  script. `NativeBackend.run` now retries a reset that is unstable and a start-up hang once, records a
+  layout that is unstable twice in `invalid_layouts.json` and leaves it out. The simulator hung at start
+  (viewport window extension) four times this night in clusters; cause unknown. `rsl learn` cannot resume.
+- Videos of layout 6 before and after, and layout 9 after: `results/first_task_round_1/`.
+
 ### 2026-12-03 22:05 KST, Home Windows DESKTOP-IJSE4FQ
 
 **Seed arm tools now work on the grasp point between the fingers (user request); first learning round started.**

@@ -1,0 +1,6 @@
+{
+  "note": "One call does the whole pick: manipulate.pick_up(target=<the object named in the task>, lift_m=<the height in metres, 10 cm = 0.10>).",
+  "tools": {
+    "manipulate.pick_up": {"skill": "manipulate.pick_up"}
+  }
+}
