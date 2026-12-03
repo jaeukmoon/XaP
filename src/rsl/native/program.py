@@ -1,7 +1,8 @@
-"""Run one episode: the router picks one skill per turn, the skill moves the robot.
+"""Run one episode: each turn the router writes a short program of skill calls, the skills move the robot.
 
 This is the "router adapter" in our own runtime: the small model sees only the shared harness,
-the task note, the tool list and the latest result + image, and answers with one JSON tool call.
+the task note, the tool list and the latest result + image, and answers with one Python code block.
+Scripted routers and tests may still pass a single call as {"tool": name, "args": {...}}.
 """
 import base64
 from functools import wraps
@@ -16,7 +17,7 @@ import urllib.request
 import numpy as np
 
 from .images import png_bytes
-from .cell import run_cell
+from .cell import HELP, Finish, run_program
 from .robot import EpisodeEnded
 
 BUILTINS = {"done": "Finish: the goal is confirmed. args: {\"answer\": str}",
@@ -152,8 +153,8 @@ class ChatRouter:
             if call is not None:
                 return call
             messages += [{"role": "assistant", "content": reply},
-                         {"role": "user", "content": "Reply with exactly one JSON object: {\"tool\": ..., \"args\": {...}}"}]
-        return {"tool": "give_up", "args": {"reason": "router produced no valid tool call"}}
+                         {"role": "user", "content": "Reply with exactly one ```python code block."}]
+        return {"tool": "give_up", "args": {"reason": "router produced no program"}}
 
 
 class VisionClient:
@@ -170,7 +171,11 @@ class VisionClient:
 
 
 def parse_call(text):
+    """One fenced Python program, or a single JSON tool call."""
     text = re.sub(r"<think>.*?</think>", "", text, flags=re.S)
+    blocks = re.findall(r"```(?:python|py)?[ \t]*\n(.*?)```", text, flags=re.S)
+    if blocks:
+        return {"tool": "run_program", "args": {"code": blocks[0]}} if len(blocks) == 1 else None
     for match in re.finditer(r"\{", text):
         try:
             call, _ = json.JSONDecoder().raw_decode(text[match.start():])
@@ -188,12 +193,7 @@ def prompt_parts(workspace, task):
     note, tools = tool_table(workspace, task, skills)
     harness = "\n\n".join(p.read_text(encoding="utf-8") for p in sorted((Path(workspace) / "harness").glob("*.md")))
     tool_lines = [describe(name, skills[skill]) for name, skill in tools.items()]
-    tool_lines += [f"- {name}: {text}" for name, text in BUILTINS.items()]
-    tool_lines.append('- run_cell(code): send 1-4 listed skill calls as short Python, using named arguments. '
-                      'A line can start with "if ok:" or "if not ok:" after a call. '
-                      'Use measured["x"] for the previous call\'s measurement. Each new cell starts fresh.')
-    system = (harness + "\n\n# Tools\n" + "\n".join(tool_lines)
-              + "\n\nReply with exactly one JSON object: {\"tool\": \"<name>\", \"args\": {...}}")
+    system = harness + "\n\n# Tools\n" + "\n".join(tool_lines) + "\n\n# How to reply\n" + HELP
     return skills, tools, note, system
 
 
@@ -246,11 +246,18 @@ def run_episode(robot, workspace, task, router, log_path, max_calls=20, camera="
                                       "executed_skills": []}) + "\n")
                 break
             clock = time.perf_counter()
-            if name == "run_cell":
+            if name == "run_program":
                 try:
-                    res = run_cell(robot, args.get("code"), dispatch)
-                except (SyntaxError, ValueError, TypeError) as error:
-                    res = {"ok": False, "measured": {}, "why": f"revise your cell: {error}"}
+                    res = run_program(robot, args.get("code"), dispatch)
+                except (SyntaxError, ValueError) as error:
+                    res = {"ok": False, "measured": {}, "why": f"nothing ran; fix your program: {error}"}
+                except Finish as finish:
+                    outcome = f"{finish.tool}: {json.dumps({'text': finish.text})}"
+                    log.write(json.dumps({"call": call, "result": {"ok": True, "measured": {}, "why": outcome},
+                                          "decide_s": decide_s, "executed_skills": executed,
+                                          "skill_s": time.perf_counter() - clock, "step": robot.step_id},
+                                         default=str) + "\n")
+                    break
                 except EpisodeEnded as ended:
                     res = {"ok": robot.success, "measured": {}, "why": f"episode ended: {ended}"}
             elif name not in tools:

@@ -109,6 +109,8 @@ def test_parse_call_png_and_corpus_seed():
     assert parse_call('<think>{"tool":"x"}</think> sure: {"tool": "done", "args": {"answer": "ok"}}') == \
         {"tool": "done", "args": {"answer": "ok"}}
     assert parse_call("no json here") is None
+    assert parse_call("Plan.\n```python\na = 1\n```") == {"tool": "run_program", "args": {"code": "a = 1\n"}}
+    assert parse_call("```python\na\n```\n```python\nb\n```") is None
     png = png_bytes(np.full((3, 5, 3), 200, np.uint8))
     assert png[:8] == b"\x89PNG\r\n\x1a\n" and int.from_bytes(png[16:20], "big") == 5
     idat = png[png.index(b"IDAT") + 4:png.index(b"IEND") - 8]
@@ -119,10 +121,12 @@ def test_parse_call_png_and_corpus_seed():
 
 
 def test_conditional_cell_records_only_dispatched_skills_at_episode_end(workspace, tmp_path):
-    code = ("motion.where_are_arms()\n"
-            "if not ok: motion.open_gripper(arm='left')\n"
-            "if ok: motion.move_arm_by(arm='right', dz=0.08)")
-    router = ScriptedRouter([{"tool": "run_cell", "args": {"code": code}}])
+    code = ("arms = motion.where_are_arms()\n"
+            "if not arms['ok']:\n"
+            "    motion.open_gripper(arm='left')\n"
+            "if arms['ok']:\n"
+            "    motion.move_arm_by(arm='right', dz=0.08)")
+    router = ScriptedRouter([parse_call(f"```python\n{code}\n```")])
     log = tmp_path / "router.jsonl"
     result = run_episode(Robot(FakeRPC(success_height=0.97), "e"), workspace, "fixture", router, log)
     turn = json.loads(log.read_text())

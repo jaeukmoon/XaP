@@ -94,7 +94,7 @@ def export(root, out):
                     record(event["skill"], event["ok"], event["seconds"], event["start_step"], event["end_step"])
                 continue
             result = turn.get("result", {})
-            if name == "run_cell":
+            if name in ("run_cell", "run_program"):
                 history = result.get("measured", {}).get("calls")
                 if history is None:
                     coverage = "partial_cell_history"

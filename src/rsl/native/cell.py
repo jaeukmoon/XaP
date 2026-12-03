@@ -1,53 +1,177 @@
-"""Interpret short episode-local skill calls without giving the router a Python runtime."""
+"""Run one short router-written program that calls skills, without giving it the Python runtime.
+
+The program sees only the listed skills, a few plain builtins and the modules math, json and re.
+It is checked before anything moves, then executed with a skill-call budget and a line budget.
+"""
 import ast
+import builtins
 import inspect
+import json
+import math
+import re
+import sys
+import traceback
+
+from .robot import EpisodeEnded
+
+MODULES = {"math": math, "json": json, "re": re}
+SAFE_BUILTINS = {name: getattr(builtins, name) for name in (
+    "abs", "min", "max", "range", "len", "round", "float", "int", "str", "bool", "list", "dict", "tuple", "set",
+    "enumerate", "zip", "sum", "sorted", "reversed", "isinstance", "any", "all", "Exception", "ValueError",
+    "KeyError", "TypeError", "IndexError", "ZeroDivisionError")}
+MAX_CHARS, MAX_SKILL_CALLS, MAX_LINES = 6000, 30, 20000
+HELP = """Reply with exactly one ```python code block: a short program that calls the tools above.
+- Every tool returns a dict {"ok": bool, "measured": dict, "why": str}; result["x"] also reads measured["x"].
+- stop(why) ends the program early. done(answer) ends the episode once the goal is confirmed.
+  give_up(reason) ends the episode when no tool can do the next step.
+- print(...) output, every tool result and any error come back to you next turn with a new image.
+- Available without import: math, json, re. No other imports, no while loops."""
 
 
-def run_cell(robot, code, functions):
-    """A cell has 1-4 calls. Each can depend on the previous result's ok or measured fields."""
-    if not isinstance(code, str) or len(code) > 1600:
-        raise ValueError("send up to 1600 characters of skill calls")
-    steps = []
-    for statement in ast.parse(code).body:
-        condition = None
-        if isinstance(statement, ast.If):
-            if statement.orelse or len(statement.body) != 1:
-                raise ValueError("use one call after if ok or if not ok")
-            condition = ast.unparse(statement.test)
-            if condition not in ("ok", "not ok"):
-                raise ValueError("only if ok or if not ok is supported")
-            statement = statement.body[0]
-        call = statement.value if isinstance(statement, ast.Expr) else None
-        if not isinstance(call, ast.Call) or call.args:
-            raise ValueError("use a listed skill with named arguments")
-        name = ast.unparse(call.func)
-        if name not in functions:
-            raise ValueError(f"unknown skill: {name}")
-        args = {}
-        for kw in call.keywords:
-            if kw.arg is None or kw.arg in args:
-                raise ValueError("use unique named arguments")
-            expr = kw.value
-            if (isinstance(expr, ast.Subscript) and isinstance(expr.value, ast.Name)
-                    and expr.value.id == "measured" and isinstance(expr.slice, ast.Constant)
-                    and isinstance(expr.slice.value, str)):
-                args[kw.arg] = (True, expr.slice.value)
-            else:
-                args[kw.arg] = (False, ast.literal_eval(expr))
-        inspect.signature(functions[name]).bind(robot, **args)
-        steps.append((condition, name, args))
-    if not 1 <= len(steps) <= 4:
-        raise ValueError("use one to four calls per cell")
-    result = {"ok": True, "measured": {}, "why": "start"}
-    history = []
-    for condition, name, arguments in steps:
-        if condition and (condition == "ok") != bool(result["ok"]):
-            continue
-        params = {}
-        for key, (reference, value) in arguments.items():
-            if reference and value not in result["measured"]:
-                return {"ok": False, "measured": {"calls": history}, "why": f"missing measurement {value}"}
-            params[key] = result["measured"][value] if reference else value
-        result = functions[name](robot, **params)
-        history.append({"skill": name, "args": params, "result": result})
-    return {**result, "measured": {**result["measured"], "calls": history}}
+class Result(dict):
+    """A skill result that also answers result["x"] from its measured values."""
+
+    def __missing__(self, key):
+        measured = dict.get(self, "measured")
+        if isinstance(measured, dict) and key in measured:
+            return measured[key]
+        raise KeyError(key)
+
+
+class Group:
+    """Skills that share a module prefix, called as prefix.name(...)."""
+
+
+class Stop(Exception):
+    pass
+
+
+class Finish(Exception):
+    """The program called done(...) or give_up(...)."""
+
+    def __init__(self, tool, text):
+        super().__init__(text)
+        self.tool, self.text = tool, str(text)
+
+
+class Budget(Exception):
+    pass
+
+
+def check(code, functions):
+    """Static problems that must be fixed before anything moves. Returns the syntax tree."""
+    if not isinstance(code, str) or not code.strip() or len(code) > MAX_CHARS:
+        raise ValueError(f"send a program of at most {MAX_CHARS} characters")
+    tree = ast.parse(code)
+    taken = {name.split(".")[0] for name in functions} | {"stop", "done", "give_up", *MODULES}
+    for node in ast.walk(tree):
+        line = getattr(node, "lineno", "?")
+        if isinstance(node, ast.ImportFrom) or (isinstance(node, ast.Import) and any(
+                alias.name not in MODULES or alias.asname for alias in node.names)):
+            raise ValueError(f"line {line}: only math, json and re exist, and they need no import")
+        elif isinstance(node, (ast.While, ast.ClassDef, ast.Global, ast.Nonlocal, ast.AsyncFunctionDef,
+                               ast.Await, ast.Yield, ast.YieldFrom)):
+            raise ValueError(f"line {line}: {type(node).__name__.lower()} is not available; "
+                             f"use for ... in range(...) and plain functions")
+        elif isinstance(node, ast.Attribute) and node.attr.startswith("_"):
+            raise ValueError(f"line {line}: names starting with an underscore are not available")
+        elif isinstance(node, ast.Name) and node.id.startswith("__") and node.id != "__name__":
+            raise ValueError(f"line {line}: {node.id} is not available")
+        elif isinstance(node, (ast.Name, ast.arg, ast.FunctionDef)):
+            name = node.id if isinstance(node, ast.Name) else node.arg if isinstance(node, ast.arg) else node.name
+            stored = not isinstance(node, ast.Name) or isinstance(node.ctx, ast.Store)
+            if stored and name in taken:
+                raise ValueError(f"line {line}: {name} is a tool name; store your value under another name")
+    return tree
+
+
+def run_program(robot, code, functions, max_skill_calls=MAX_SKILL_CALLS):
+    """Execute a checked program. Returns a skill-style result that lists what ran and what was printed.
+
+    Raises SyntaxError or ValueError before anything moves, and Finish when the program ends the episode.
+    """
+    tree = check(code, functions)
+    printed, history = [], []
+
+    def bind(name):
+        function = functions[name]
+        signature = inspect.signature(function)
+
+        def call(*args, **kwargs):
+            if len(history) >= max_skill_calls:
+                raise Budget(f"more than {max_skill_calls} tool calls in one program")
+            try:
+                bound = signature.bind(robot, *args, **kwargs)
+            except TypeError as error:
+                raise TypeError(f"{name}: {error}; expected {name}{_without_robot(signature)}") from None
+            arguments = dict(list(bound.arguments.items())[1:])
+            result = function(robot, **arguments)
+            if not (isinstance(result, dict) and {"ok", "measured", "why"} <= set(result)):
+                result = {"ok": False, "measured": {}, "why": f"skill {name} broke the return contract"}
+            history.append({"skill": name, "args": arguments, "ok": result["ok"], "measured": result["measured"],
+                            "why": result["why"]})
+            return Result(result)
+        return call
+
+    def stop(*why):
+        if why:
+            printed.append("stopped: " + " ".join(map(str, why)))
+        raise Stop
+
+    def finish(tool):
+        def end(text=""):
+            raise Finish(tool, text)
+        return end
+
+    namespace = {"__name__": "__main__", **MODULES, "stop": stop, "done": finish("done"),
+                 "give_up": finish("give_up"),
+                 "__builtins__": {**SAFE_BUILTINS, "exit": stop, "quit": stop,
+                                  "__import__": lambda name, *_, **__: MODULES[name],
+                                  "print": lambda *values, **_: printed.append(" ".join(map(str, values))[:300])}}
+    for name in functions:
+        prefix, _, attribute = name.partition(".")
+        if attribute:
+            setattr(namespace.setdefault(prefix, Group()), attribute, bind(name))
+        else:
+            namespace[name] = bind(name)
+
+    lines = 0
+
+    def count(frame, event, _):
+        nonlocal lines
+        if frame.f_code.co_filename != "<program>":
+            return None
+        if event == "line":
+            lines += 1
+            if lines > MAX_LINES:
+                raise Budget("the program ran too long")
+        return count
+
+    error = None
+    previous = sys.gettrace()
+    sys.settrace(count)
+    try:
+        exec(compile(tree, "<program>", "exec"), namespace)
+    except Stop:
+        pass
+    except (Finish, EpisodeEnded):
+        raise  # these belong to the episode loop
+    except Exception as failure:
+        frames = [f for f in traceback.extract_tb(failure.__traceback__) if f.filename == "<program>"]
+        where = f" on line {frames[-1].lineno}" if frames else ""
+        error = f"{type(failure).__name__}{where}: {failure}"
+    finally:
+        sys.settrace(previous)
+    measured = {"calls": history, "printed": printed[-12:]}
+    if error:
+        ran = ", ".join(call["skill"] for call in history) or "nothing"
+        return {"ok": False, "measured": measured,
+                "why": f"your program stopped: {error}. Already executed: {ran}. Send a corrected program for "
+                       f"what is still left."}
+    if not history:
+        return {"ok": True, "measured": measured, "why": "the program ran without calling a tool"}
+    return {"ok": bool(history[-1]["ok"]), "measured": measured, "why": history[-1]["why"]}
+
+
+def _without_robot(signature):
+    return str(signature.replace(parameters=list(signature.parameters.values())[1:]))

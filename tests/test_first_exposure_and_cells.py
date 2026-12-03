@@ -5,26 +5,64 @@ import pytest
 
 from rsl.backends import FakeBackend
 from rsl.loop import compare_checkpoints, learn
-from rsl.native.cell import run_cell
+from rsl.native.cell import Finish, run_program
 from rsl.reviewers import FunctionReviewer
 from rsl.splits import load_split
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_cell_checks_all_calls_before_moving_and_can_revise():
-    calls = []
-
-    def reach(robot, x):
+def reach_tools(calls):
+    def reach(robot, x, speed=1.0):
         calls.append(x)
-        return {"ok": x == 2, "measured": {"next": 2}, "why": "checked"}
+        return {"ok": x == 2, "measured": {"next": 2}, "why": "checked" if x == 2 else "use next"}
 
-    tools = {"motion.reach": reach}
-    with pytest.raises(ValueError):
-        run_cell(None, 'motion.reach(x=1)\nopen("path")', tools)
+    return {"motion.reach": reach}
+
+
+def test_program_is_checked_before_anything_moves():
+    calls = []
+    tools = reach_tools(calls)
+    for code in ("motion.reach(x=1)\nimport os", "motion.reach(x=1)\nwhile True:\n    pass",
+                 "motion.reach(x=1)\nmotion = 3", "motion.reach(x=1)\nmotion.reach.__globals__",
+                 "motion.reach(x=1)\nfrom math import pi", "motion.reach(x=1\n", ""):
+        with pytest.raises((ValueError, SyntaxError)):
+            run_program(None, code, tools)
     assert not calls
-    result = run_cell(None, 'motion.reach(x=1)\nif not ok: motion.reach(x=measured["next"])', tools)
-    assert result["ok"] and calls == [1, 2]
+
+
+def test_program_reads_results_branches_loops_and_stops():
+    calls = []
+    code = ("# Plan: reach, then follow the measured value when it fails.\n"
+            "import math\n"
+            "first = motion.reach(1)\n"
+            "if not first['ok']:\n"
+            "    second = motion.reach(x=first['next'], speed=math.sqrt(4))\n"
+            "    print(second['ok'], json.dumps(second['measured']))\n"
+            "if __name__ == '__main__':\n"
+            "    stop('finished early')\n"
+            "motion.reach(x=9)\n")
+    result = run_program(None, code, reach_tools(calls))
+    assert calls == [1, 2] and result["ok"] and result["why"] == "checked"
+    assert result["measured"]["printed"] == ['True {"next": 2}', "stopped: finished early"]
+    assert [c["args"] for c in result["measured"]["calls"]] == [{"x": 1}, {"x": 2, "speed": 2.0}]
+
+
+def test_program_errors_name_the_line_and_what_already_ran():
+    calls = []
+    tools = reach_tools(calls)
+    result = run_program(None, "motion.reach(x=2)\nvalue = undefined_name + 1", tools)
+    assert not result["ok"] and "NameError on line 2" in result["why"]
+    assert "Already executed: motion.reach" in result["why"]
+    wrong = run_program(None, "motion.reach(y=2)", tools)
+    assert not wrong["ok"] and "expected motion.reach(x, speed=1.0)" in wrong["why"]
+    assert "open" in run_program(None, "open('x')", tools)["why"]
+    budget = run_program(None, "for i in range(50):\n    motion.reach(x=2)", tools, max_skill_calls=3)
+    assert "more than 3 tool calls" in budget["why"] and len(budget["measured"]["calls"]) == 3
+    assert "ran too long" in run_program(None, "for i in range(10**7):\n    pass", tools)["why"]
+    with pytest.raises(Finish) as finish:
+        run_program(None, "motion.reach(x=2)\ndone('reached')\nmotion.reach(x=3)", tools)
+    assert (finish.value.tool, finish.value.text) == ("done", "reached") and calls[-1] == 2
 
 
 def test_first_exposure_precedes_review_and_uses_only_next_task(tmp_path):
