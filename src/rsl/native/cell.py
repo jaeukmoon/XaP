@@ -91,6 +91,7 @@ def run_program(robot, code, functions, max_skill_calls=MAX_SKILL_CALLS):
     """Execute a checked program. Returns a skill-style result that lists what ran and what was printed.
 
     Raises SyntaxError or ValueError before anything moves, and Finish when the program ends the episode.
+    When the simulator ends the episode mid-program, the result still lists what ran.
     done() counts only in a program that calls no tool, so the model cannot declare success unseen.
     """
     tree = check(code, functions)
@@ -108,7 +109,12 @@ def run_program(robot, code, functions, max_skill_calls=MAX_SKILL_CALLS):
             except TypeError as error:
                 raise TypeError(f"{name}: {error}; expected {name}{_without_robot(signature)}") from None
             arguments = dict(list(bound.arguments.items())[1:])
-            result = function(robot, **arguments)
+            try:
+                result = function(robot, **arguments)
+            except EpisodeEnded:
+                history.append({"skill": name, "args": arguments, "ok": None, "measured": {},
+                                "why": "the episode ended during this call"})
+                raise
             if not (isinstance(result, dict) and {"ok", "measured", "why"} <= set(result)):
                 result = {"ok": False, "measured": {}, "why": f"skill {name} broke the return contract"}
             history.append({"skill": name, "args": arguments, "ok": result["ok"], "measured": result["measured"],
@@ -153,15 +159,17 @@ def run_program(robot, code, functions, max_skill_calls=MAX_SKILL_CALLS):
                 raise Budget("the program ran too long")
         return count
 
-    error = None
+    error = ended = None
     previous = sys.gettrace()
     sys.settrace(count)
     try:
         exec(compile(tree, "<program>", "exec"), namespace)
     except Stop:
         pass
-    except (Finish, EpisodeEnded):
-        raise  # these belong to the episode loop
+    except Finish:
+        raise  # this belongs to the episode loop
+    except EpisodeEnded as end:
+        ended = str(end)  # keep what ran: the record of the last program is what a reviewer reads
     except Exception as failure:
         frames = [f for f in traceback.extract_tb(failure.__traceback__) if f.filename == "<program>"]
         where = f" on line {frames[-1].lineno}" if frames else ""
@@ -169,6 +177,8 @@ def run_program(robot, code, functions, max_skill_calls=MAX_SKILL_CALLS):
     finally:
         sys.settrace(previous)
     measured = {"calls": history, "printed": printed[-12:]}
+    if ended:
+        return {"ok": ended == "success", "measured": measured, "why": f"episode ended: {ended}"}
     if error:
         ran = ", ".join(call["skill"] for call in history) or "nothing"
         return {"ok": False, "measured": measured,

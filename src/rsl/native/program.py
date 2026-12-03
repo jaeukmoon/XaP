@@ -199,7 +199,10 @@ def prompt_parts(workspace, task):
     note, tools = tool_table(workspace, task, skills)
     harness = "\n\n".join(p.read_text(encoding="utf-8") for p in sorted((Path(workspace) / "harness").glob("*.md")))
     tool_lines = [describe(name, skills[skill]) for name, skill in tools.items()]
-    system = harness + "\n\n# Tools\n" + "\n".join(tool_lines) + "\n\n# How to reply\n" + HELP
+    # A small model keeps a rule about names only when the names themselves are written out.
+    taken = ", ".join(sorted({name.split(".")[0] for name in tools} | {"stop", "done", "give_up"}))
+    system = (harness + "\n\n# Tools\n" + "\n".join(tool_lines) + "\n\n# How to reply\n" + HELP
+              + f"\n- Never assign a value to these names: {taken}.")
     return skills, tools, note, system
 
 
@@ -236,7 +239,7 @@ def run_episode(robot, workspace, task, router, log_path, max_calls=20, camera="
 
     dispatch = {alias: traced(fn, skills[fn]) for alias, fn in tools.items()}
     last = "Nothing has run yet."
-    calls, outcome, acted = 0, "call budget exhausted", False
+    calls, outcome, acted, failed_program, failed_why = 0, "call budget exhausted", False, None, ""
     with Path(log_path).open("w", encoding="utf-8", buffering=1) as log:
         while calls < max_calls and not robot.ended:
             turn = turn_text(robot.instruction, note, robot.remaining_steps, last)
@@ -251,8 +254,13 @@ def run_episode(robot, workspace, task, router, log_path, max_calls=20, camera="
                 log.write(json.dumps({"call": call, "decide_s": decide_s, "step": robot.step_id,
                                       "executed_skills": []}) + "\n")
                 break
-            clock = time.perf_counter()
-            if name == "run_program":
+            clock, step_before = time.perf_counter(), robot.step_id
+            if name == "run_program" and failed_program == (args.get("code"), robot.step_id):
+                # The model sees one turn at a time, so it can send a failed program again unchanged.
+                res = {"ok": False, "measured": {}, "why": "this is the same program as last turn and nothing has "
+                       f"changed, so it fails the same way: {failed_why} Send a different program, or "
+                       "give_up(reason) if no tool can do it."}
+            elif name == "run_program":
                 try:
                     res = run_program(robot, args.get("code"), dispatch)
                 except (SyntaxError, ValueError) as error:
@@ -268,8 +276,6 @@ def run_episode(robot, workspace, task, router, log_path, max_calls=20, camera="
                                               "skill_s": time.perf_counter() - clock, "step": robot.step_id},
                                              default=str) + "\n")
                         break
-                except EpisodeEnded as ended:
-                    res = {"ok": robot.success, "measured": {}, "why": f"episode ended: {ended}"}
             elif name not in tools:
                 res = {"ok": False, "measured": {}, "why": f"unknown tool {name}; choose one from the list"}
             else:
@@ -282,6 +288,9 @@ def run_episode(robot, workspace, task, router, log_path, max_calls=20, camera="
                 except TypeError as error:
                     res = {"ok": False, "measured": {}, "why": f"bad arguments for {name}: {error}"}
             acted = acted or bool(executed)
+            repeated = res["why"].startswith("this is the same program")
+            if name == "run_program" and not res["ok"] and robot.step_id == step_before and not repeated:
+                failed_program, failed_why = (args.get("code"), robot.step_id), res["why"]  # nothing moved
             last = json.dumps(res, default=str)
             log.write(json.dumps({"call": call, "result": res, "decide_s": decide_s, "executed_skills": executed,
                                   "skill_s": time.perf_counter() - clock, "step": robot.step_id}, default=str) + "\n")

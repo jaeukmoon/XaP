@@ -16,21 +16,21 @@ def arm_state(robot, arm):
 
 
 def move_arm(robot, arm, x, y, z, wxyz=None):
-    """Move to a point in metres with an optional end-effector orientation."""
+    """Move the wrist of one arm to a point in metres; the fingers reach beyond the wrist. measured: position, error_m, steps."""
     if arm not in ("left", "right"):
         return {"ok": False, "measured": {}, "why": "select left or right"}
     return robot.move_eef(arm, [x, y, z], quaternion_wxyz=wxyz)
 
 
 def set_gripper(robot, arm, closed):
-    """Open or close the selected gripper and read its resulting opening."""
+    """Open or close one gripper. measured: opening (0 closed to 1 open; above 0 after closing means something is held)."""
     if arm not in ("left", "right") or not isinstance(closed, bool):
         return {"ok": False, "measured": {}, "why": "select left or right and a boolean closed value"}
     return robot.set_gripper(arm, closed)
 
 
 def inspect_view(robot, camera, question):
-    """Ask the same vision-language model a question about one current RGB view."""
+    """Ask the vision model a question about cam_high, cam_left_wrist or cam_right_wrist. measured: answer (text)."""
     if robot.vlm is None or camera not in robot.images():
         return {"ok": False, "measured": {}, "why": "select an available RGB view with vision enabled"}
     answer = robot.vlm(question, robot.png(camera))
@@ -61,7 +61,7 @@ def _pointed(robot, target, png):
     return None
 
 
-def point_at(robot, camera, target, refine=True):
+def _point_at(robot, camera, target, refine=True):
     """Get the pixel of a described thing in one camera, read by the vision model. measured: u, v."""
     if robot.vlm is None or camera not in robot.images() or not isinstance(target, str) or not target.strip():
         return {"ok": False, "measured": {}, "why": "select an available RGB view with vision enabled and describe the thing"}

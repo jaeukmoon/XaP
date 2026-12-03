@@ -41,7 +41,7 @@ def _ray(robot, camera, u, v):
     return origin, ray / np.linalg.norm(ray)
 
 
-def pixel_ray(robot, camera, u, v, plane_z=None):
+def _pixel_ray(robot, camera, u, v, plane_z=None):
     """Get the world ray through a pixel of cam_high, cam_left_wrist or cam_right_wrist. measured: origin, direction, and point_on_plane [x, y, z] when plane_z (metres) is given."""
     if camera not in CAMERAS:
         return {"ok": False, "measured": {}, "why": "choose a head or wrist RGB camera"}
@@ -59,7 +59,7 @@ def pixel_ray(robot, camera, u, v, plane_z=None):
     return {"ok": True, "measured": measured, "why": "fixed camera calibration"}
 
 
-def world_to_pixel(robot, camera, x, y, z):
+def _world_to_pixel(robot, camera, x, y, z):
     """Get the pixel where a world point (metres) appears in a camera now. measured: u, v, in_view, distance_m."""
     if camera not in CAMERAS or not _finite(x, y, z):
         return {"ok": False, "measured": {}, "why": "choose a head or wrist RGB camera and a finite point in metres"}
@@ -74,7 +74,7 @@ def world_to_pixel(robot, camera, x, y, z):
             "why": "projected with the fixed camera calibration" if in_view else "the point is outside this frame"}
 
 
-def triangulate(robot, camera_a, u_a, v_a, camera_b, u_b, v_b):
+def _triangulate(robot, camera_a, u_a, v_a, camera_b, u_b, v_b):
     """Get the world point seen at pixel (u_a, v_a) of one camera and (u_b, v_b) of another, at the current arm poses. measured: point [x, y, z], ray_gap_m."""
     if camera_a not in CAMERAS or camera_b not in CAMERAS or camera_a == camera_b:
         return {"ok": False, "measured": {}, "why": "choose two different RGB cameras"}
@@ -98,7 +98,7 @@ def triangulate(robot, camera_a, u_a, v_a, camera_b, u_b, v_b):
     return {"ok": True, "measured": measured, "why": "two-view fixed camera calibration"}
 
 
-def wrist_view_pose(robot, arm, x, y, z, distance=0.25, elevation_deg=60.0):
+def _wrist_view_pose(robot, arm, x, y, z, distance=0.25, elevation_deg=60.0):
     """Get the arm pose that aims that arm's wrist camera at a world point from `distance` metres away. measured: position [x, y, z], wxyz, camera_position."""
     if arm not in ("left", "right") or not _finite(x, y, z, distance, elevation_deg):
         return {"ok": False, "measured": {}, "why": "select left or right and finite numbers"}

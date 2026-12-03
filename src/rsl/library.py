@@ -75,10 +75,45 @@ def portability_problems(path, relative):
     return found
 
 
+# Size limits, in the spirit of a memory index: growth has to pay for itself. The reviewer decides what
+# to merge or retire; this check only refuses a library that is over the limit. Nothing is lost by
+# retiring: every accepted library is kept under the run directory.
+MAX_ROUTER_TOOLS = 10      # a small router chooses reliably only among a few tools
+MAX_HARNESS_CHARS = 6000   # every router turn reads all of harness/*.md
+
+
+def router_tools(root):
+    """Names the router can call: public top-level functions in skills/*.py whose first parameter is robot."""
+    names = []
+    for path in sorted((Path(root) / "skills").glob("*.py")):
+        try:
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+        except SyntaxError:
+            continue  # reported by the compile check
+        names += [f"{path.stem}.{node.name}" for node in tree.body
+                  if isinstance(node, ast.FunctionDef) and not node.name.startswith("_")
+                  and node.args.args and node.args.args[0].arg == "robot"]
+    return names
+
+
+def size_problems(root):
+    tools = router_tools(root)
+    harness = sum(len(path.read_text(encoding="utf-8", errors="replace"))
+                  for path in (Path(root) / "harness").glob("*.md"))
+    found = []
+    if len(tools) > MAX_ROUTER_TOOLS:
+        found.append(f"the router would see {len(tools)} tools (limit {MAX_ROUTER_TOOLS}): merge skills that overlap, "
+                     f"or start a name with an underscore so that only other skills can call it")
+    if harness > MAX_HARNESS_CHARS:
+        found.append(f"harness/*.md is {harness} characters (limit {MAX_HARNESS_CHARS}); every router turn reads all "
+                     f"of it: merge or drop lessons")
+    return found
+
+
 def check(root, train, test):
     """Static checks a proposal must pass before any simulation. Returns a list of problems."""
     root = Path(root)
-    problems = []
+    problems = size_problems(root) if (root / "skills").is_dir() and (root / "harness").is_dir() else []
     for part in PARTS:
         if not (root / part).is_dir():
             problems.append(f"missing directory {part}/")

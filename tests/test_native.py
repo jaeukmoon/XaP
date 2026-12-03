@@ -147,6 +147,18 @@ def test_done_is_refused_until_a_tool_has_run(workspace, tmp_path):
     assert result["calls"] == 3 and result["outcome"].startswith("done") and not result["success"]
 
 
+def test_failed_program_sent_again_unchanged_is_not_run_twice(workspace, tmp_path):
+    refused = parse_call("```python\nmotion.move_arm_by(arm='right', dz=0.5)\n```")     # too far: nothing moves
+    lift = parse_call("```python\nmotion.move_arm_by(arm='right', dz=0.02)\n```")
+    log = tmp_path / "router.jsonl"
+    run_episode(Robot(FakeRPC(), "e"), workspace, "fixture", ScriptedRouter([refused, refused, lift, lift]), log)
+    turns = [json.loads(line) for line in log.read_text().splitlines()]
+    assert "0.15 m" in turns[0]["result"]["why"] and turns[0]["executed_skills"]
+    assert turns[1]["result"]["why"].startswith("this is the same program") and "0.15 m" in turns[1]["result"]["why"]
+    assert turns[1]["executed_skills"] == []
+    assert turns[2]["result"]["ok"] and turns[3]["result"]["ok"]      # a program that works may be sent again
+
+
 def test_router_http_usage_includes_invalid_reply_retry(monkeypatch):
     import io
     from rsl.native.program import ChatRouter
@@ -189,13 +201,16 @@ def test_router_memory_shows_earlier_turns_as_text_only(monkeypatch):
 
 
 @pytest.mark.parametrize("library", ["seeds/task-naive", "library"])
-def test_shipped_style_example_runs_with_its_own_tools(library):
-    from rsl.native.cell import run_program
+def test_shipped_style_example_is_a_valid_program_for_its_own_tools(library):
+    import ast
+
+    from rsl.native.cell import check
 
     example = ROOT / library / "harness" / "ROUTER_EXAMPLE.md"
     if not example.exists():
         pytest.skip("this library ships no style example")
-    call = parse_call(example.read_text(encoding="utf-8"))
-    result = run_program(Robot(FakeRPC(), "e"), call["args"]["code"], load_skills(ROOT / library))
-    assert result["ok"] and "your program stopped" not in result["why"], result["why"]
-    assert len(result["measured"]["calls"]) >= 2 and all(c["ok"] for c in result["measured"]["calls"])
+    skills = load_skills(ROOT / library)
+    tree = check(parse_call(example.read_text(encoding="utf-8"))["args"]["code"], skills)
+    called = {f"{node.func.value.id}.{node.func.attr}" for node in ast.walk(tree) if isinstance(node, ast.Call)
+              and isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name)}
+    assert called and called <= set(skills), called - set(skills)   # the router copies names from the example

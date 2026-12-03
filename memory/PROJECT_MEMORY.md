@@ -32,6 +32,46 @@ content. `HANDOFF.md` holds procedures; this file holds what happened and what w
 
 ## Log (newest first)
 
+### 2026-12-03 21:50 KST, Home Windows DESKTOP-IJSE4FQ
+
+**Task-naive seed composed with five router tools; size limits added; zero-shot settings compared.**
+
+- User decisions: do not keep many skills; a limit that rejects an over-size library, like the memory index;
+  no extra models (VRAM), plain skills only. Which tool to merge or retire is the reviewer's judgement;
+  the static check only enforces the limit (`rsl.library.MAX_ROUTER_TOOLS = 10`, `MAX_HARNESS_CHARS = 6000`).
+  Retired code stays in the run directory snapshots. The reviewer prompt now states this.
+- Seed tools seen by the router: `measure.locate(target)`, `robot_io.arm_state`, `move_arm`, `set_gripper`,
+  `inspect_view`. Building blocks are hidden by a leading underscore (`_pixel_ray`, `_world_to_pixel`,
+  `_triangulate`, `_wrist_view_pose`, `_point_at`); other skills may call them. `locate` first uses the
+  wrist cameras as they are (no steps) and moves an arm to look only when neither sees the target.
+- general_pickup has a 200-step budget: an arm move costs 15-80 steps, so looking by moving is expensive.
+  Scripted check (layout 0): five objects located in 23 steps total, four without moving. Still views can be
+  1-3 cm off (scissors measured 2.6 cm below the table); the hover view agreed within 4 mm.
+- Router text (ships as `harness/ROUTER.md` = `tools/code_probe_world/router_texts/whole_task.md`, plus a
+  per-library `ROUTER_EXAMPLE.md`). Fake-table probe, three turns allowed, Qwen3.5-9B Q8:
+  practice 38/40, second 37/40, untouched split 33/40 (first try 37, 28, 29). No-guidance text on the
+  untouched split under the same runtime: 30/40 (first try 22). So most of the gain over the first
+  measurement (20/40) comes from the runtime, and the rules mainly raise the first-try rate.
+  Variants that lost: object-role planning rules 61/80; a style example with made-up tool names 14 and 13
+  of 40 (Qwen copies the names); thinking mode 5-10 of 40 at 40 s per reply.
+- The probe is coarse: five cases share one wording, so a whole family flips together; 3-4 points of 40
+  are not a difference. One real effect found this way: an abstract rule "never assign to a tool name" is
+  not followed (10 programs rejected), a generated list of the actual names is (2). `prompt_parts` now
+  appends that list, so the rule follows the library.
+- Zero-shot simulator comparison, Qwen, general_pickup layouts 0-1, six episodes
+  (`runs/zero_shot_settings`): original five tools 0/2, never moved, only asked the vision model;
+  nine separate measuring tools 0/2, no position measured, the arm copied from the example could not
+  reach; five tools with `locate` 0/2, position measured in both, wrist brought above the object once.
+  No setting grasps: the measured hand position is the wrist link and nothing tells the router the finger
+  length or a downward orientation. That is left for skill learning on the first task.
+- Final seed with the runtime fixes, same two layouts (`runs/zero_shot_settings/final`): 0/2 success; in both
+  Qwen located the object, chose the nearer arm, brought the wrist 0.10 m above it and closed the gripper on
+  nothing; once it then called done("picked up ..."). Its own success report is not evidence.
+- Failure patterns seen, for the reviewers: Qwen copies argument values from the example (`arm="left"`);
+  an arm left in front of the head camera hides the target; without memory of its last program it resent
+  the same failing program ten times. Runtime answers: `locate` reports `nearest_arm`; a failed program
+  that moved nothing is not run again unchanged; a program cut off by the episode end still lists its calls.
+
 ### 2026-12-03 21:20 KST, Home Windows DESKTOP-IJSE4FQ
 
 **Camera-only geometry and pointing skills added to the task-naive seed (user: no extra models, plain skills).**

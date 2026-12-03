@@ -36,9 +36,20 @@ class Rig:
         return self.replies.pop(0)
 
 
+HIDDEN = {"camera_calibration": ("pixel_ray", "world_to_pixel", "triangulate", "wrist_view_pose"), "robot_io": ("point_at",)}
+
+
 @pytest.fixture(scope="module")
 def skills():
-    return load_skills(SEED)
+    """The router's tools plus the building blocks that only other skills may call."""
+    import importlib
+
+    public = load_skills(SEED)
+    assert sorted(public) == ["measure.locate", "robot_io.arm_state", "robot_io.inspect_view", "robot_io.move_arm",
+                              "robot_io.set_gripper"]
+    blocks = {f"{module}.{name}": getattr(importlib.import_module(module), "_" + name)
+              for module, names in HIDDEN.items() for name in names}
+    return {**public, **blocks}
 
 
 def test_seed_passes_the_library_checks():
@@ -97,3 +108,60 @@ def test_point_at_scales_the_model_answer_and_refines_on_an_enlarged_crop(skills
     assert not point(Rig(), "cam_high", "the cup")["ok"]            # no vision model
     assert not point(Rig(["{}"]), "cam_side", "the cup")["ok"]      # no such camera
     assert json.dumps(result)                                       # plain values only
+
+
+class Scene(Rig):
+    """A rig whose vision model points at one hidden thing through the same camera model."""
+
+    def __init__(self, skills, truth, reachable=True, wrists_see_at_start=False):
+        super().__init__()
+        self.skills, self.truth, self.reachable, self.moves = skills, truth, reachable, []
+        self.wrists_see_at_start = wrists_see_at_start
+        self.poses = {"left": ([-0.3, -0.352, 0.9215], [0.707, 0, 0, 0.7072]),   # the simulator's start poses
+                      "right": ([0.3, -0.352, 0.9215], [0.707, 0, 0, 0.7072])}
+        self.vlm = self.answer
+
+    def png(self, camera="cam_high"):
+        return b"camera:" + camera.encode()
+
+    def answer(self, prompt, png):
+        if not png.startswith(b"camera:"):
+            return "null"  # the enlarged crop: keep the first answer
+        if "wrist" in png.decode() and not self.moves and not self.wrists_see_at_start:
+            return "null"
+        seen = self.skills["camera_calibration.world_to_pixel"](self, png[7:].decode(), *self.truth)
+        if not (seen["ok"] and seen["measured"]["in_view"]):
+            return "null"
+        return json.dumps({"point_2d": [seen["measured"]["u"] / 639 * 1000, seen["measured"]["v"] / 479 * 1000]})
+
+    def move_eef(self, arm, position, quaternion_wxyz=None):
+        self.moves.append(arm)
+        if not self.reachable and len(self.moves) < 4:
+            return {"ok": False, "measured": {}, "why": "unreachable"}
+        self.poses[arm] = (list(position), list(quaternion_wxyz))
+        return {"ok": True, "measured": {}, "why": "reached"}
+
+
+def test_locate_measures_a_thing_from_two_views_and_moves_an_arm_only_when_needed(skills):
+    truth = [0.21, 0.07, 0.80]
+    scene = Scene(skills, truth)
+    found = skills["measure.locate"](scene, "the cup")    # no wrist camera sees it yet: the right arm looks
+    assert found["ok"] and found["measured"]["arm_moved"] == "right" and scene.moves == ["right"]
+    assert found["measured"]["nearest_arm"] == "right"
+    assert found["measured"]["point"] == pytest.approx(truth, abs=0.003) and found["measured"]["ray_gap_m"] < 0.003
+    again = skills["measure.locate"](scene, "the cup")    # now the wrist camera sees it as it is: no motion
+    assert again["ok"] and again["measured"]["arm_moved"] is None and scene.moves == ["right"]
+    assert again["measured"]["point"] == pytest.approx(truth, abs=0.003)
+    left = skills["measure.locate"](Scene(skills, [-0.18, 0.02, 0.83]), "the cup")
+    assert left["ok"] and left["measured"]["arm_moved"] == "left" and left["measured"]["nearest_arm"] == "left"
+    assert left["measured"]["point"] == pytest.approx([-0.18, 0.02, 0.83], abs=0.003)
+    still = Scene(skills, [0.25, 0.05, 0.80], wrists_see_at_start=True)
+    free = skills["measure.locate"](still, "the cup")     # a wrist camera already sees it: nothing moves
+    assert free["ok"] and free["measured"]["arm_moved"] is None and still.moves == []
+    assert free["measured"]["point"] == pytest.approx([0.25, 0.05, 0.80], abs=0.004)
+    unseen = skills["measure.locate"](Scene(skills, [0.0, -2.0, 0.8]), "the cup")
+    assert not unseen["ok"] and "did not find" in unseen["why"]
+    stuck = Scene(skills, truth, reachable=False)
+    blocked = skills["measure.locate"](stuck, "the cup")
+    assert not blocked["ok"] and "could not reach a view" in blocked["why"] and stuck.moves == ["right"] * 2
+    assert blocked["measured"]["arm_moved"] is None

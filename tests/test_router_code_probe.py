@@ -40,6 +40,7 @@ def test_probe_prompt_is_the_real_router_prompt(workspace):
                           "motion.open_gripper", "motion.where_are_arms"}
     assert "- grasp.pick_up(x, y, arm='right', height_adjust_m=0.0): Grasp and lift at (x, y)." in system
     assert "The table surface is z=0.765" in system and "# How to reply" in system
+    assert system.endswith("- Never assign a value to these names: done, give_up, grasp, motion, perception, stop.")
     assert (probe.WORLD / "router_texts" / "plain.md").read_text(encoding="utf-8").strip() in system
 
 

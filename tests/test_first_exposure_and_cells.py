@@ -69,6 +69,20 @@ def test_program_errors_name_the_line_and_what_already_ran():
         run_program(None, "motion.reach(x=2)\ngive_up('no tool fits')", tools)
 
 
+def test_program_cut_off_by_the_episode_end_still_lists_what_ran():
+    from rsl.native.robot import EpisodeEnded
+
+    def step(robot, n):
+        if n == 2:
+            raise EpisodeEnded("ended without success")
+        return {"ok": True, "measured": {"n": n}, "why": "stepped"}
+
+    result = run_program(None, "for n in range(5):\n    print(tool.step(n=n)['n'])", {"tool.step": step})
+    assert not result["ok"] and result["why"] == "episode ended: ended without success"
+    assert [c["ok"] for c in result["measured"]["calls"]] == [True, True, None]
+    assert result["measured"]["printed"] == ["0", "1"]
+
+
 def test_first_exposure_precedes_review_and_uses_only_next_task(tmp_path):
     split = load_split(ROOT / "splits/agentic-v2.yaml")
     reviewed = []
