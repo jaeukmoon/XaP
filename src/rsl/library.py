@@ -2,9 +2,10 @@
 
 Layout of a library directory:
   harness/*.md          shared instructions every router episode reads (system prompt, lessons)
-  skills/*.py           shared skills on the AMP robot API; each returns {ok, measured, why}
+  skills/*.py           shared skills on the public Robot API; each returns {ok, measured, why}
   tasks/<task>/router.json   per-task tool list and short note for the router (train tasks only)
 """
+import ast
 import hashlib
 import json
 from pathlib import Path
@@ -46,6 +47,34 @@ def snapshot(source, destination, allowed_tasks):
     return destination
 
 
+# Skills reach the robot only through the public Robot API, so the same library can run on another
+# runtime (for example an adapter over AMP) without edits.
+FORBIDDEN_IMPORTS = {"rsl", "socket", "subprocess", "msgpack", "urllib", "requests", "http", "ctypes",
+                     "multiprocessing", "pickle"}
+
+
+def portability_problems(path, relative):
+    """Direct backend access in one skill file: private attributes of `robot` or transport imports."""
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+    except SyntaxError:
+        return []  # reported by the compile check
+    found = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and node.attr.startswith("_") and not node.attr.startswith("__"):
+            base = node.value
+            while isinstance(base, (ast.Attribute, ast.Call, ast.Subscript)):
+                base = base.func if isinstance(base, ast.Call) else base.value
+            if isinstance(base, ast.Name) and base.id == "robot":
+                found.append(f"{relative}:{node.lineno} uses private attribute .{node.attr}; use the public Robot API")
+        names = ([a.name for a in node.names] if isinstance(node, ast.Import)
+                 else [node.module or ""] if isinstance(node, ast.ImportFrom) else [])
+        for name in names:
+            if name.split(".")[0] in FORBIDDEN_IMPORTS:
+                found.append(f"{relative}:{node.lineno} imports {name}; skills must not talk to the backend directly")
+    return found
+
+
 def check(root, train, test):
     """Static checks a proposal must pass before any simulation. Returns a list of problems."""
     root = Path(root)
@@ -62,6 +91,8 @@ def check(root, train, test):
                 py_compile.compile(str(path), doraise=True, cfile=str(root / ".pycheck.pyc"))
             except py_compile.PyCompileError as exc:
                 problems.append(f"{relative.as_posix()} does not compile: {exc.msg.strip().splitlines()[-1]}")
+            if relative.parts[0] == "skills":
+                problems += portability_problems(path, relative.as_posix())
         if path.suffix in (".py", ".md", ".json", ".txt", ".yaml"):
             text = path.read_text(encoding="utf-8", errors="replace")
             named = [task for task in test if re.search(rf"\b{re.escape(task)}\b", text)]

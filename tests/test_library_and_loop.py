@@ -114,3 +114,19 @@ def test_amp_command_and_unit_parsing(tmp_path):
     (units / "make_kong__0002.json").write_text(json.dumps({"turns": 4}))
     with pytest.raises(RuntimeError, match="INSUFFICIENT_DATA"):
         parse_amp_units(tmp_path, "make_kong")
+
+
+def test_skills_must_use_only_the_public_robot_api(seed):
+    (seed / "skills" / "direct.py").write_text("\n".join([
+        "import socket",
+        "from rsl.native import sim",
+        "import perception",
+        "",
+        "def peek(robot):",
+        "    perception._helper()",
+        "    return robot._request('teacher_observation'), robot._rpc.request('x')",
+    ]) + "\n")
+    problems = " | ".join(check(seed, SPLIT.train, SPLIT.held_out))
+    assert "direct.py:1 imports socket" in problems and "direct.py:2 imports rsl.native" in problems
+    assert "direct.py:7 uses private attribute ._request" in problems and "._rpc" in problems
+    assert "_helper" not in problems                     # module-private helpers of other skills are fine

@@ -17,6 +17,7 @@ Rules:
 - Edit only files inside this directory. Do not create files outside harness/, skills/, tasks/.
 - Use head and wrist RGB, measured robot state, and fixed camera intrinsics and mounting transforms. Camera calibration is an installation-time input shared across conditions. Use it to compute rays from pixels. A single RGB pixel requires an explicit plane or additional observation to infer distance. Exclude simulator depth, masks, object poses, per-scene geometry and privileged run-time camera state.
 - Use only the current campaign library and practice packet. Never import earlier pilot code, logs, task recipes or cross-session memories.
+- Skills touch the robot only through public `robot.*` methods: no private attributes (`robot._...`) and no socket, subprocess, msgpack, urllib or `rsl` imports. The static check rejects them.
 - Only these train tasks may have a profile: {train}.
 - Prefer moving reusable behaviour into shared skills and shared harness lessons over task-specific code.
 - Keep the router's choices few and clear: a small model must use them reliably.

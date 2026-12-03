@@ -10,3 +10,5 @@
 - Write code, comments and documents in English.
 - After every project update (decision, result, protocol or environment change), add a dated entry at the top of
   the Log in `memory/PROJECT_MEMORY.md` (newest first, name the machine). Read it when resuming.
+- Skills in `library/` reach the robot only through public `robot.*` methods (no `robot._...`, no transport or
+  `rsl` imports), so the library stays portable to other runtimes; `rsl check` enforces this.

@@ -32,6 +32,22 @@ content. `HANDOFF.md` holds procedures; this file holds what happened and what w
 
 ## Log (newest first)
 
+### 2026-12-03 17:40 KST, Home Windows DESKTOP-IJSE4FQ
+- Portability rule added to `rsl check` (user request): skill files may not use private `robot._...` attributes or
+  import transport/runtime modules (rsl, socket, subprocess, msgpack, urllib, requests, http, ctypes,
+  multiprocessing, pickle). Stated in the reviewer prompt and AGENTS.md. Current library, zero-task seed and the
+  frozen pickup baseline all pass. Purpose: the library can later run on another runtime (for example an adapter
+  that implements the Robot API on top of AMP) without edits.
+- Decision direction: keep developing at home on the native runtime; align with AMP at the company through an
+  adapter if needed. A native Windows port of AMP is impractical (fcntl in many modules, AF_UNIX bridge, killpg,
+  /dev/shm, bubblewrap); AMP in WSL2 talking to the Windows simulator over TCP was identified as possible but not tried.
+- PRIOR ART, verified in the AMP1 paper arXiv 2611.09892 v4 (not in v1): weaker models using memory written by
+  Opus 5.5 on RoboDojo few-shot (practiced tasks, unseen layouts): Sonnet 5.5 47.2% own -> 69.5%, Qwen3.8-Flash-Next
+  19.3% own -> 45.4%, Haiku 5.5 19.8% own -> 42.7%; Opus itself 26.4% zero-shot -> 84.1%. AMP exposes this as
+  `amp practice fewshot eval RUN --model M`. So "frontier-written memory helps a cheaper model" is already reported
+  for per-task memory. What remains ours: held-out TASK transfer with a shared library, a router that only selects
+  skills, a 9B-class model, the 0/12/24 task-count comparison, and failure-triggered escalation.
+
 ### 2026-12-03 17:30 KST, Home Windows DESKTOP-IJSE4FQ
 - First commit of the repo (user request). Next: push to a git remote so the company machine can continue.
 - User rule: update this file on every project update.
