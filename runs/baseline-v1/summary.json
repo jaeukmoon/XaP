@@ -1,0 +1,159 @@
+{
+  "task": "general_pickup",
+  "seed": 0,
+  "version": "fa220f061653",
+  "config_sha256": "a0f0c4b82195e09b21a96b24edf8c25d98851ee8236bace1a944795985fa1ad2",
+  "practice_layouts": [
+    0,
+    1,
+    2,
+    3,
+    4
+  ],
+  "validation_layouts": [
+    5,
+    6,
+    7,
+    8,
+    9
+  ],
+  "threshold": 4,
+  "step_limit": 200,
+  "episodes": [
+    {
+      "stage": "practice",
+      "layout": 0,
+      "success": true,
+      "steps": 100,
+      "router_decisions": 1,
+      "model_requests": {
+        "vision": 7,
+        "router": 1
+      },
+      "elapsed_seconds": 101.22,
+      "reset_attempt": 1
+    },
+    {
+      "stage": "practice",
+      "layout": 1,
+      "success": true,
+      "steps": 74,
+      "router_decisions": 1,
+      "model_requests": {
+        "vision": 2,
+        "router": 1
+      },
+      "elapsed_seconds": 88.31,
+      "reset_attempt": 1
+    },
+    {
+      "stage": "practice",
+      "layout": 2,
+      "success": true,
+      "steps": 91,
+      "router_decisions": 2,
+      "model_requests": {
+        "vision": 3,
+        "router": 2
+      },
+      "elapsed_seconds": 97.12,
+      "reset_attempt": 1
+    },
+    {
+      "stage": "practice",
+      "layout": 3,
+      "success": true,
+      "steps": 77,
+      "router_decisions": 1,
+      "model_requests": {
+        "vision": 4,
+        "router": 1
+      },
+      "elapsed_seconds": 89.12,
+      "reset_attempt": 1
+    },
+    {
+      "stage": "practice",
+      "layout": 4,
+      "success": true,
+      "steps": 78,
+      "router_decisions": 1,
+      "model_requests": {
+        "vision": 2,
+        "router": 1
+      },
+      "elapsed_seconds": 88.25,
+      "reset_attempt": 1
+    },
+    {
+      "stage": "validation",
+      "layout": 6,
+      "success": true,
+      "steps": 188,
+      "router_decisions": 3,
+      "model_requests": {
+        "vision": 9,
+        "router": 3
+      },
+      "elapsed_seconds": 142.59,
+      "reset_attempt": 1
+    },
+    {
+      "stage": "validation",
+      "layout": 7,
+      "success": true,
+      "steps": 105,
+      "router_decisions": 1,
+      "model_requests": {
+        "vision": 2,
+        "router": 1
+      },
+      "elapsed_seconds": 99.25,
+      "reset_attempt": 1
+    },
+    {
+      "stage": "validation",
+      "layout": 8,
+      "success": true,
+      "steps": 99,
+      "router_decisions": 1,
+      "model_requests": {
+        "vision": 4,
+        "router": 1
+      },
+      "elapsed_seconds": 98.2,
+      "reset_attempt": 1
+    },
+    {
+      "stage": "validation",
+      "layout": 9,
+      "success": true,
+      "steps": 102,
+      "router_decisions": 1,
+      "model_requests": {
+        "vision": 7,
+        "router": 1
+      },
+      "elapsed_seconds": 100.99,
+      "reset_attempt": 1
+    }
+  ],
+  "model": {
+    "model_file": "Qwen3.5-9B-Q8_0.gguf",
+    "model_type": "Q8_0",
+    "server_build": "b10675-90c26fcd4",
+    "sha256": "809626574d0cb43d4becfa56169980da2bb448f2299270f7be443cb89d0a6ae4"
+  },
+  "status": "insufficient_native_data",
+  "all_layouts": false,
+  "unscorable": [
+    {
+      "stage": "validation",
+      "layout": 5,
+      "reason": "invalid_native_layout",
+      "attempts": 2
+    }
+  ],
+  "practice_wins": 5,
+  "validation_wins": 4
+}

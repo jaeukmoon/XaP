@@ -1,0 +1,116 @@
+import json
+from pathlib import Path
+import shutil
+
+import pytest
+
+from rsl import splits
+from rsl.backends import AmpBackend, EpisodeResult, FakeBackend, parse_amp_units
+from rsl.gate import compare
+from rsl.library import changed_files, check, snapshot, version
+from rsl.loop import evaluate, learn
+from rsl.reviewers import FunctionReviewer
+
+ROOT = Path(__file__).resolve().parents[1]
+SPLIT = splits.explicit("t", ["make_kong", "swap_blocks"], ["cover_blocks"])
+
+
+@pytest.fixture
+def seed(tmp_path):
+    return Path(shutil.copytree(ROOT / "library", tmp_path / "seed"))
+
+
+def add_profile(library, task, note="pick then place"):
+    (library / "tasks" / task).mkdir(parents=True, exist_ok=True)
+    (library / "tasks" / task / "router.json").write_text(json.dumps({"note": note, "tools": {}}))
+
+
+def test_seed_library_passes_static_checks():
+    assert check(ROOT / "library", SPLIT.train, SPLIT.test) == []
+
+
+def test_static_check_blocks_leakage_and_bad_files(seed):
+    add_profile(seed, "cover_blocks")
+    (seed / "skills" / "broken.py").write_text("def f(:\n")
+    (seed / "harness" / "LESSONS.md").write_text("cover_blocks needs a lift first\n")
+    (seed / "stray.txt").write_text("x")
+    problems = " | ".join(check(seed, SPLIT.train, SPLIT.test))
+    assert "outside the train split: cover_blocks" in problems
+    assert "broken.py does not compile" in problems
+    assert "names held-out tasks ['cover_blocks']" in problems
+    assert "outside the library parts: stray.txt" in problems
+
+
+def test_snapshot_keeps_only_allowed_profiles_and_versions_track_content(seed, tmp_path):
+    add_profile(seed, "make_kong")
+    add_profile(seed, "swap_blocks")
+    copy = snapshot(seed, tmp_path / "snap", ["make_kong"])
+    assert (copy / "tasks" / "make_kong").is_dir() and not (copy / "tasks" / "swap_blocks").exists()
+    assert version(seed) != version(copy)
+    assert changed_files(seed, copy) == ["tasks/swap_blocks/router.json"]
+
+
+def results(table):
+    return [EpisodeResult(t, i, i < wins) for t, (wins, n) in table.items() for i in range(n)]
+
+
+def test_gate_rejects_regressions_and_accepts_gains():
+    base = results({"a": (3, 5), "b": (3, 5)})
+    assert compare(base, results({"a": (4, 5), "b": (3, 5)})).accepted
+    assert not compare(base, results({"a": (5, 5), "b": (1, 5)})).accepted          # one task drops by 2
+    assert not compare(base, results({"a": (2, 5), "b": (3, 5)})).accepted          # total falls
+    assert not compare(base, results({"a": (3, 5), "b": (3, 5)}), require_gain=True).accepted
+
+
+def solves_if_profiled(task, workspace):
+    return (workspace / "tasks" / task / "router.json").is_file()
+
+
+def test_loop_accepts_a_useful_proposal_and_rejects_leaky_or_empty_ones(seed, tmp_path):
+    def good(workdir, packet, train):
+        assert "make_kong: 0/" in packet
+        add_profile(workdir, "make_kong")
+
+    def leaky(workdir, packet, train):
+        add_profile(workdir, "cover_blocks")
+
+    def idle(workdir, packet, train):
+        pass
+
+    backend = FakeBackend(solves_if_profiled)
+    reviewers = [FunctionReviewer("opus", good), FunctionReviewer("sol", leaky), FunctionReviewer("idle", idle)]
+    final = learn(SPLIT, seed, tmp_path / "run", backend, reviewers, iterations=3)
+    ledger = [json.loads(line) for line in (tmp_path / "run" / "ledger.jsonl").read_text().splitlines()]
+    assert [e["accepted"] for e in ledger] == [True, False, False]
+    assert "static check failed" in ledger[1]["reason"] and "changed nothing" in ledger[2]["reason"]
+    assert (final / "tasks" / "make_kong" / "router.json").is_file()
+    assert not (final / "tasks" / "cover_blocks").exists()
+    assert ledger[1]["learn_success"] == 3                      # make_kong now solved on 3 learn episodes
+    test_calls = [c for c in backend.calls if "cover_blocks" in c[0]]
+    assert test_calls == []                                     # the loop never ran a test task
+
+    summary = evaluate(SPLIT, final, tmp_path / "eval", backend)
+    assert summary["corpus"] == "robodojo-seed2" and summary["per_task"]["cover_blocks"]["episodes"] == 10
+
+
+def test_loop_refuses_an_existing_run_directory(seed, tmp_path):
+    (tmp_path / "run").mkdir()
+    with pytest.raises(FileExistsError):
+        learn(SPLIT, seed, tmp_path / "run", FakeBackend(lambda t, w: False), [], iterations=1)
+
+
+def test_amp_command_and_unit_parsing(tmp_path):
+    backend = AmpBackend(["uv", "run", "amp"], "/amp", "qwen-router", reasoning="max", extra_args=["--sandbox", "none"])
+    cmd = backend.command("make_kong", "robodojo-seed0", 3, "/ws", "/out")
+    assert cmd[:4] == ["uv", "run", "amp", "eval"] and cmd[cmd.index("--model") + 1] == "qwen-router"
+    gate_cmd = backend.command("make_kong", "robodojo-seed0", 5, "/ws", "/out", first_layout=5)
+    assert gate_cmd[gate_cmd.index("--layouts") + 1] == "5,6,7,8,9"
+    assert cmd[-4:] == ["--reasoning", "max", "--sandbox", "none"]
+    units = tmp_path / "cfg" / "agentic" / "units"
+    units.mkdir(parents=True)
+    (units / "make_kong__0001.json").write_text(json.dumps({"success": True, "turns": 4}))
+    parsed = parse_amp_units(tmp_path, "make_kong")
+    assert parsed[0].layout == 1 and parsed[0].success and parsed[0].turns == 4
+    (units / "make_kong__0002.json").write_text(json.dumps({"turns": 4}))
+    with pytest.raises(RuntimeError, match="INSUFFICIENT_DATA"):
+        parse_amp_units(tmp_path, "make_kong")

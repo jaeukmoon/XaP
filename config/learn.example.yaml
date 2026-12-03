@@ -1,0 +1,30 @@
+# Copy to config/learn.local.yaml and edit paths. *.local.yaml is git-ignored.
+split: splits/stratified-30-seed0.yaml
+seed_library: library
+run_dir: runs/stratified-30-seed0/run1
+iterations: 6
+
+gate:
+  max_task_drop: 1      # reject if any train task loses more than this many gate successes
+  require_gain: false   # true: also reject proposals that only tie the current library
+
+backend:
+  kind: amp
+  amp_command: [uv, run, amp]
+  amp_cwd: /path/to/ml-amp            # Linux machine with AMP's RoboDojo setup
+  model: qwen3.8-flash-next-router    # AMP model key of the router endpoint
+  harness: amp1_basic_rgb_only_nocal_rdrecipe_rdnotes
+  prompt: amp1
+  gpus: "0"
+  extra_args: []                      # e.g. [--sandbox, none] on a patched AMP
+
+# Reviewers take turns, one per iteration. Each runs headless in a copy of the library
+# with the review prompt on stdin. Model names below are placeholders: set the ones you use.
+reviewers:
+  - name: opus
+    command: [claude, -p, --model, claude-opus-5-5, --permission-mode, acceptEdits,
+              --allowedTools, "Read,Edit,Write,Glob,Grep"]
+    timeout_s: 3600
+  - name: sol
+    command: [codex, exec, --model, SOL_MODEL_NAME, --sandbox, workspace-write, --skip-git-repo-check, "-"]
+    timeout_s: 3600

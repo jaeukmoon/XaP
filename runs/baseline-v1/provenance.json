@@ -1,0 +1,53 @@
+{
+  "eligible": true,
+  "panels": {
+    "practice": {
+      "scheduled": 5,
+      "scorable": 5,
+      "unscorable_layouts": [],
+      "witnessed_wins": 5,
+      "lower_bound": 1.0,
+      "observed_rate": 1.0,
+      "cost": {
+        "wins": 5,
+        "episodes": 5,
+        "control_steps": 420,
+        "router_requests": 6,
+        "vision_requests": 18,
+        "elapsed_seconds": 464.02
+      }
+    },
+    "validation": {
+      "scheduled": 5,
+      "scorable": 4,
+      "unscorable_layouts": [
+        5
+      ],
+      "witnessed_wins": 4,
+      "lower_bound": 0.8,
+      "observed_rate": 1.0,
+      "cost": {
+        "wins": 4,
+        "episodes": 4,
+        "control_steps": 494,
+        "router_requests": 6,
+        "vision_requests": 22,
+        "elapsed_seconds": 441.03
+      }
+    }
+  },
+  "source_run": "runs\\pickup_q8_wrist_centered_contact",
+  "task": "general_pickup",
+  "seed": 0,
+  "step_limit": 200,
+  "version": "fa220f061653",
+  "model": {
+    "model_file": "Qwen3.5-9B-Q8_0.gguf",
+    "model_type": "Q8_0",
+    "server_build": "b10675-90c26fcd4",
+    "sha256": "809626574d0cb43d4becfa56169980da2bb448f2299270f7be443cb89d0a6ae4"
+  },
+  "config_sha256": "a0f0c4b82195e09b21a96b24edf8c25d98851ee8236bace1a944795985fa1ad2",
+  "summary_sha256": "0ec95c2ca08e4c085caf5e165fa0995f9b449d24ff96af13ee08109cf454e6d6",
+  "scope": "Pickup training panels only. New-task transfer requires the untouched task split."
+}

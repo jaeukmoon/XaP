@@ -1,0 +1,43 @@
+﻿task,robodojo_dimension,split,order,train_donors,frontier_ceiling_amp_fewshot,home_runnable,step_limit,reason,debate_note
+general_pickup,open,train,1,-,42/50,yes,200,"Baseline task: object identification, metric grounding, grasp choice and verified lift for many object types. The frozen baseline library is built from this task alone.",agreed
+stack_blocks,generalization,train,2,-,48/50,yes,550,"Relative placement on another object, release and stability check; first adaptation task after the baseline.",agreed
+classify_objects,long_horizon,train,3,-,50/50,yes,1100,"Grasping varied objects, placing them into containers and tracking what is left.",agreed
+stack_bowls,generalization,train,4,-,49/50,yes,800,A different grasp shape (concave bowls) and height handling for nested objects.,agreed
+cover_blocks,memory,train,5,-,50/50,yes,800,Remember observations before they are hidden and keep object identity (donor for swap_T).,agreed
+insert_tubes,precision,train,6,-,50/50,yes,500,"Axis alignment, insertion and depth/release check; a repeatable insertion task.",moved test->train in debate
+push_T,generalization,train,7,-,50/50,yes,600,Pushing with sustained contact and planar pose correction (donor for align_blocks).,agreed
+sweep_blocks,generalization,train,8,-,47/50,yes,1000,"Tool grasp, tool-tip position control and contact paths with a broom and shovel.",kept in train; the second Astra sample proposed holding out all tool use instead
+pour_liquid_into_cup,generalization,train,9,-,38/50,yes,400,"Container grasp, tilting and aligning with a target cup (donor for pour_by_language).",agreed
+match_and_pick_from_conveyor,memory,train,10,-,44/50,yes,700,Timing and tracking for objects on a moving conveyor (donor for pick_from_conveyor_by_image).,agreed
+pack_objects_into_box,generalization,train,11,-,36/50,yes,1300,Varied grasp shapes and oriented container placement.,reserve order set in debate; reserve->train by user decision
+imitate_sorting_sequence,memory,train,12,-,43/50,yes,1600,"Store an observed order, keep identity, execute in sequence.",reserve order set in debate; reserve->train by user decision
+plug_in_charger,precision,train,13,-,49/50,yes,400,Insertion with an orientation constraint and approach-pose choice.,reserve order set in debate; reserve->train by user decision
+play_Xylophone,precision,train,14,-,48/50,yes,500,Tool-tip target control and contact check.,reserve order set in debate; reserve->train by user decision
+fasten_screws,precision,train,15,-,50/50,yes,1900,Small hole-peg alignment and depth correction (1900-step limit).,reserve order set in debate; reserve->train by user decision
+pour_balls_into_vase,precision,train,16,-,42/50,yes,600,Pouring granular contents and checking the outflow.,reserve order set in debate; reserve->train by user decision
+arrange_largest_number,generalization,train,17,-,41/50,yes,1050,Turn visual attributes into a placement order.,reserve order set in debate; reserve->train by user decision
+organize_table,long_horizon,train,18,-,35/50,yes,1000,Several objects to several target regions.,reserve order set in debate; reserve->train by user decision
+deposit_coin,precision,train,19,-,36/50,yes,300,Thin-object grasp and narrow slot alignment.,reserve order set in debate; reserve->train by user decision
+solve_equation,open,train,20,-,48/50,yes,300,Symbol reading linked to manipulation planning.,reserve order set in debate; reserve->train by user decision
+play_tic_tac_toe,long_horizon,train,21,-,50/50,yes,1100,Rule reasoning and target cell choice.,reserve order set in debate; reserve->train by user decision
+make_kong,long_horizon,train,22,-,50/50,yes,600,Repeated tile placement; large overlap with existing skills.,reserve order set in debate; reserve->train by user decision
+stack_blocks_by_language,open,train,23,-,50/50,yes,400,Language changes the stacking order; adds little physical skill. Dropped from test as too close to stack_blocks.,moved test->reserve in debate; reserve->train by user decision
+insert_key,precision,train,24,-,7/50,yes,300,Hard alignment and insertion (frontier ceiling 7/50); worst expected development cost.,moved train->reserve in debate; reserve->train by user decision
+sort_nesting_dolls_by_size,generalization,test,,"general_pickup, stack_bowls",45/50,yes,1050,New object shapes plus size comparison and ordered placement.,agreed
+fill_pen_holder,long_horizon,test,,"insert_tubes, classify_objects",38/50,yes,1100,Insertion applied repeatedly to thin objects of a different shape.,moved train->test in debate
+play_stacking_toy,long_horizon,test,,"insert_tubes, stack_blocks",47/50,yes,1200,Long task: assign parts to the peg and insert repeatedly; report full success and per-part progress.,agreed
+put_bottles_into_dustbin,long_horizon,test,,"general_pickup, classify_objects",48/50,yes,700,Pick-and-place into a container with a new object and container shape.,agreed
+swap_T,memory,test,,"cover_blocks, general pick-place",50/50,yes,400,"Pick both T blocks, swap positions and restore orientations: pose memory plus pick-place, not pushing.",reclassified in debate (verified in task source)
+align_blocks,open,test,,"push_T, sweep_blocks",50/50,yes,200,Push cubes into a line with a triangular prism; lifting a cube fails. Tool pushing composed from trained skills.,reclassified in debate (verified in task source)
+classify_objects_by_language,open,test,,classify_objects,41/50,yes,1100,"Same sorting skills, but the object-to-bin rule comes from language (official version uses three baskets).",agreed
+pick_from_conveyor_by_image,open,test,,"match_and_pick_from_conveyor, classify_objects",48/50,yes,700,"Lift the basket 8+ cm, pick the object shown in an image from the conveyor and place it in the basket.",agreed
+pour_by_language,open,test,,pour_liquid_into_cup,47/50,yes,800,Pouring reused with a language-chosen target bowl.,agreed
+build_tower,precision,test,,"stack_blocks, stack_bowls",49/50,yes,1050,Stacking plus a support-circle constraint and alignment: trained skills under a tighter tolerance.,agreed
+fold_clothes,generalization,diagnostic,,none,42/50,yes,500,"Diagnostic: the whole deformable family is unseen; out-of-scope generalization check, reported separately.",agreed
+hang_mugs,generalization,diagnostic,,"general grasp, relative pose alignment",28/50,yes,800,Diagnostic: new handle-on-hook contact structure; reported separately from the main transfer score.,agreed
+make_toast,generalization,excluded,,-,27/50,no,1400,Articulated toaster: crashes on this Windows PC (Linux-only fcntl in the PhysX monitor).,agreed
+store_laptop_and_headphones,generalization,excluded,,-,13/50,no,800,Articulated laptop: crashes on this Windows PC.,agreed
+fill_egg_holder,long_horizon,excluded,,-,16/47,no,700,Articulated egg holder: crashes on this Windows PC.,agreed
+press_by_number,memory,excluded,,-,50/50,no,700,Articulated spring buttons: crashes on this Windows PC.,agreed
+swap_blocks,memory,excluded,,-,49/50,no,700,Articulated spring button: crashes on this Windows PC.,agreed
+store_tools_in_toolbox,open,excluded,,-,0/49,yes,900,Frontier ceiling 0/49: no interpretable result expected for the cost.,agreed

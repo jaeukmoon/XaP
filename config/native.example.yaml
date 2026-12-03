@@ -1,0 +1,32 @@
+# Native Windows RoboDojo backend. Copy to config/native.local.yaml and edit paths.
+split: splits/stratified-30-seed0.yaml
+seed_library: library
+run_dir: runs/stratified-30-seed0/native-run1
+iterations: 6
+
+gate:
+  max_task_drop: 1
+  require_gain: false
+
+backend:
+  kind: native
+  max_calls: 20                 # router decisions per episode
+  simulator:
+    python: C:/Users/tube1/Documents/Codex/robodojo-sim51-env/Scripts/python.exe
+    source: C:/Users/tube1/Desktop/Github/harnesswam-review-comparison/third_party/robodojo-official
+    bridge_source: C:/Users/tube1/Desktop/Github/harnesswam-review-comparison/third_party/gpt-as-policy-upstream
+    graphics_api: d3d12
+    startup_timeout_s: 600
+    rpc_timeout_s: 300
+  router:
+    kind: chat                  # OpenAI-compatible endpoint serving the small router model
+    base_url: http://127.0.0.1:18089/v1
+    model: Qwen3.8-27B-Q5_K_M
+    api_key_env: null
+
+reviewers:
+  - name: opus
+    command: [claude, -p, --model, claude-opus-5-5, --permission-mode, acceptEdits,
+              --allowedTools, "Read,Edit,Write,Glob,Grep"]
+  - name: sol
+    command: [codex, exec, --model, SOL_MODEL_NAME, --sandbox, workspace-write, --skip-git-repo-check, "-"]

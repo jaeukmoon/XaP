@@ -1,0 +1,73 @@
+--- a/src/eval_client/physx_warning_monitor.py
++++ b/src/eval_client/physx_warning_monitor.py
+@@ -39,12 +39,15 @@
+ """
+ 
+ import atexit
+-import fcntl
+ import os
+ import re
+ import sys
++import tempfile
+ import threading
+ import time
++
++if sys.platform.startswith("linux"):
++    import fcntl
+ 
+ 
+ class PhysXBrokenError(Exception):
+@@ -227,7 +230,6 @@
+     # (e.g. the Python reader waiting on the GIL during Python-heavy scene
+     # setup) does not immediately fill the pipe and block the C++ Kit/PhysX
+     # threads writing to fd=1. Capped by /proc/sys/fs/pipe-max-size.
+-    _F_SETPIPE_SZ = getattr(fcntl, "F_SETPIPE_SZ", 1031)
+     DESIRED_PIPE_BYTES = 8 * 1024 * 1024
+ 
+     # Carb writes to fd=1 by default; cover fd=2 as well in case future log
+@@ -235,7 +237,7 @@
+     _TARGET_FDS = (1, 2)
+ 
+     # tmpfs path keeps the mirror in RAM (no disk / NFS overhead).
+-    MIRROR_DIR = "/dev/shm"
++    MIRROR_DIR = tempfile.gettempdir() if os.name == "nt" else "/dev/shm"
+     MIRROR_PREFIX = "physx_monitor_"
+     # Mirror files older than this are considered orphaned and removed on next start.
+     STALE_SECONDS = 24 * 3600
+@@ -344,6 +346,8 @@
+         and stall the simulation). Target is DESIRED_PIPE_BYTES, capped by
+         /proc/sys/fs/pipe-max-size. Any failure is ignored.
+         """
++        if not sys.platform.startswith("linux"):
++            return
+         target = self.DESIRED_PIPE_BYTES
+         try:
+             with open("/proc/sys/fs/pipe-max-size", "rb") as fp:
+@@ -351,7 +355,7 @@
+         except Exception:
+             pass
+         try:
+-            fcntl.fcntl(read_fd, self._F_SETPIPE_SZ, target)
++            fcntl.fcntl(read_fd, getattr(fcntl, "F_SETPIPE_SZ", 1031), target)
+         except Exception:
+             pass
+ 
+@@ -721,6 +725,8 @@
+             while b"\n" in buf:
+                 line, buf = buf.split(b"\n", 1)
+                 self._scan_line(line)
++
++        fp.close()
+ 
+     # ------------------------------------------------------------------
+     # Round boundaries
+@@ -947,6 +953,9 @@
+         if self._shutdown:
+             return
+         self._shutdown = True
++        # Windows can unlink the mirror only after its tail reader closes it.
++        if os.name == "nt" and self._tail_thread is not None:
++            self._tail_thread.join(timeout=1)
+         try:
+             if self._mirror_fp is not None:
+                 self._mirror_fp.close()

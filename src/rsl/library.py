@@ -1,0 +1,97 @@
+"""The learned artifact: shared skills, a shared markdown harness, and per-task router profiles.
+
+Layout of a library directory:
+  harness/*.md          shared instructions every router episode reads (system prompt, lessons)
+  skills/*.py           shared skills on the AMP robot API; each returns {ok, measured, why}
+  tasks/<task>/router.json   per-task tool list and short note for the router (train tasks only)
+"""
+import hashlib
+import json
+from pathlib import Path
+import py_compile
+import re
+import shutil
+
+PARTS = ("harness", "skills", "tasks")
+PROFILE_KEYS = ("note", "tools")
+
+
+def files(root):
+    root = Path(root)
+    return sorted(p for p in root.rglob("*") if p.is_file() and "__pycache__" not in p.parts)
+
+
+def version(root):
+    """Content hash over relative paths and bytes; identical libraries share a version."""
+    digest = hashlib.sha256()
+    for path in files(root):
+        digest.update(path.relative_to(root).as_posix().encode() + b"\0" + path.read_bytes() + b"\0")
+    return digest.hexdigest()[:12]
+
+
+def snapshot(source, destination, allowed_tasks):
+    """Copy the library with only the allowed tasks' profiles. The destination must not exist."""
+    source, destination = Path(source), Path(destination)
+    if destination.exists():
+        raise FileExistsError(destination)
+    for part in ("harness", "skills"):
+        shutil.copytree(source / part, destination / part, ignore=shutil.ignore_patterns("__pycache__"))
+    (destination / "tasks").mkdir(parents=True)
+    for path in (source / "tasks").iterdir():
+        if path.is_file():
+            shutil.copy2(path, destination / "tasks" / path.name)
+    for task in allowed_tasks:
+        if (source / "tasks" / task).is_dir():
+            shutil.copytree(source / "tasks" / task, destination / "tasks" / task)
+    return destination
+
+
+def check(root, train, test):
+    """Static checks a proposal must pass before any simulation. Returns a list of problems."""
+    root = Path(root)
+    problems = []
+    for part in PARTS:
+        if not (root / part).is_dir():
+            problems.append(f"missing directory {part}/")
+    for path in files(root):
+        relative = path.relative_to(root)
+        if relative.parts[0] not in PARTS:
+            problems.append(f"file outside the library parts: {relative.as_posix()}")
+        if path.suffix == ".py":
+            try:
+                py_compile.compile(str(path), doraise=True, cfile=str(root / ".pycheck.pyc"))
+            except py_compile.PyCompileError as exc:
+                problems.append(f"{relative.as_posix()} does not compile: {exc.msg.strip().splitlines()[-1]}")
+        if path.suffix in (".py", ".md", ".json", ".txt", ".yaml"):
+            text = path.read_text(encoding="utf-8", errors="replace")
+            named = [task for task in test if re.search(rf"\b{re.escape(task)}\b", text)]
+            if named:
+                problems.append(f"{relative.as_posix()} names held-out tasks {named}")
+    (root / ".pycheck.pyc").unlink(missing_ok=True)
+    tasks_dir = root / "tasks"
+    if tasks_dir.is_dir():
+        for task_dir in sorted(p for p in tasks_dir.iterdir() if p.is_dir()):
+            if task_dir.name not in train:
+                problems.append(f"profile for a task outside the train split: {task_dir.name}")
+                continue
+            profile = task_dir / "router.json"
+            if not profile.is_file():
+                problems.append(f"tasks/{task_dir.name} has no router.json")
+                continue
+            try:
+                data = json.loads(profile.read_text(encoding="utf-8"))
+            except json.JSONDecodeError as exc:
+                problems.append(f"tasks/{task_dir.name}/router.json is not JSON: {exc}")
+                continue
+            missing = [key for key in PROFILE_KEYS if key not in data]
+            if missing or not isinstance(data.get("tools"), dict):
+                problems.append(f"tasks/{task_dir.name}/router.json needs {list(PROFILE_KEYS)} with tools as an object")
+    return problems
+
+
+def changed_files(before, after):
+    """Relative paths added, removed or modified between two library directories."""
+    before, after = Path(before), Path(after)
+    old = {p.relative_to(before).as_posix(): p.read_bytes() for p in files(before)}
+    new = {p.relative_to(after).as_posix(): p.read_bytes() for p in files(after)}
+    return sorted(k for k in old.keys() | new.keys() if old.get(k) != new.get(k))

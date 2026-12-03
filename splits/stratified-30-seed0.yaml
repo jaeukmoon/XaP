@@ -1,0 +1,55 @@
+name: stratified-30-seed0
+strategy: stratified:0.3
+train:
+- arrange_largest_number
+- hang_mugs
+- make_toast
+- pack_objects_into_box
+- push_T
+- sort_nesting_dolls_by_size
+- store_laptop_and_headphones
+- sweep_blocks
+- cover_blocks
+- imitate_sorting_sequence
+- match_and_pick_from_conveyor
+- swap_T
+- deposit_coin
+- insert_tubes
+- play_Xylophone
+- plug_in_charger
+- pour_balls_into_vase
+- fill_egg_holder
+- fill_pen_holder
+- make_kong
+- play_stacking_toy
+- play_tic_tac_toe
+- classify_objects_by_language
+- general_pickup
+- pick_from_conveyor_by_image
+- pour_by_language
+- solve_equation
+test:
+- fold_clothes
+- pour_liquid_into_cup
+- stack_blocks
+- stack_bowls
+- press_by_number
+- swap_blocks
+- build_tower
+- fasten_screws
+- insert_key
+- classify_objects
+- organize_table
+- put_bottles_into_dustbin
+- align_blocks
+- stack_blocks_by_language
+- store_tools_in_toolbox
+seed: 0
+corpora:
+  learn: robodojo-seed0
+  gate: robodojo-seed1
+  test: robodojo-seed2
+episodes:
+  learn: 3
+  gate: 5
+  test: 10

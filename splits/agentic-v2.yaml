@@ -1,0 +1,59 @@
+name: agentic-v2
+strategy: 'debated:claude+gpt-6-astra; user: train on all usable tasks'
+train:
+- general_pickup
+- stack_blocks
+- classify_objects
+- stack_bowls
+- cover_blocks
+- insert_tubes
+- push_T
+- sweep_blocks
+- pour_liquid_into_cup
+- match_and_pick_from_conveyor
+- pack_objects_into_box
+- imitate_sorting_sequence
+- plug_in_charger
+- play_Xylophone
+- fasten_screws
+- pour_balls_into_vase
+- arrange_largest_number
+- organize_table
+- deposit_coin
+- solve_equation
+- play_tic_tac_toe
+- make_kong
+- stack_blocks_by_language
+- insert_key
+test:
+- align_blocks
+- build_tower
+- classify_objects_by_language
+- fill_pen_holder
+- pick_from_conveyor_by_image
+- play_stacking_toy
+- pour_by_language
+- put_bottles_into_dustbin
+- sort_nesting_dolls_by_size
+- swap_T
+seed: null
+corpora:
+  learn: robodojo-seed0
+  gate: robodojo-seed0
+  test: robodojo-seed0
+gate_layout_start: 5
+episodes:
+  learn: 5
+  gate: 5
+  test: 10
+reserve: []
+diagnostic:
+- fold_clothes
+- hang_mugs
+excluded:
+- fill_egg_holder
+- make_toast
+- press_by_number
+- store_laptop_and_headphones
+- store_tools_in_toolbox
+- swap_blocks
