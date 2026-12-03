@@ -32,6 +32,36 @@ content. `HANDOFF.md` holds procedures; this file holds what happened and what w
 
 ## Log (newest first)
 
+### 2026-12-03 19:00 KST, Home Windows DESKTOP-IJSE4FQ
+
+**PyRUA-Lean feasibility test parked; GaP pre-provided skills (open-robot-skills) assessed.**
+
+- PyRUA-Lean probe (`C:/AI/src/PyRUA-Lean` 3cb319e): its policy server starts on Windows in a separate venv
+  (`C:/AI/envs/xpl-policy`, websockets >= 14). The official RoboDojo evaluation client starts Isaac but stops at
+  `FileNotFoundError .../Assets/Robots/x5/curobo.yml` (motion-planner config not generated on this PC). Not
+  resolved. PyRUA-Lean perception also needs SAM3, which the user says cannot be used on this machine (the
+  Hugging Face repo is gated for the user's account). Test stopped at the user's request; probe servers killed.
+- User proposal: add GaP's pre-provided skills (paper says 51) instead. Checked
+  `graph-robots/open-robot-skills` at 752dfbd (Apache-2.0, cloned to `C:/AI/src/open-robot-skills`): the public
+  repo has 33 skill folders and 8 tool bundles (curobo, curve, gemini-er, geometry, grounding-dino, molmo,
+  sam3, vlm), not 51.
+- Finding: none of the 33 runs here as-is. 20 call SAM3 directly; the rest take an oriented box or point cloud
+  produced by those perception skills from RGB-D, or need a collision-aware planner (cuRobo / `motion.*`) or
+  simulator object boxes (`sim.*`, tagged sim-only). They are graph-node recipes on GaP's connector
+  (`ctx.tool("robot.go_to_pose", ...)`), single-arm by default, not plain `skill(robot, ...)` functions.
+  So adopting them conflicts with both the "no SAM3" constraint and the observation rule (no depth, masks,
+  object poses).
+- What is reusable is the design knowledge, to be re-implemented on our Robot API (RGB + measured state only):
+  jaw-opening grasp check with an "unknown" outcome separate from "empty" (`verifying-grasps/verify_grip.py`,
+  camera-free), close across the short axis of elongated objects (`proposing-short-axis-grasps`, heading from a
+  VLM two-point estimate instead of a box), align orientation above the object before a straight descent
+  (`grasping-direct-ik`), lift / carry / descend-and-release sequence (`transporting-objects`), always open the
+  gripper first, named exit outcomes per skill.
+- Protocol note: any pre-provided skills must go into the zero-task seed for all three conditions (0/12/24
+  tasks), otherwise the comparison measures the added skills, not practice.
+- Decision pending: user to choose whether to port that subset (first target: carry-and-place, the gap the
+  dustbin transfer check exposed).
+
 ### 2026-12-03 18:00 KST, Home Windows DESKTOP-IJSE4FQ
 - Survey of candidate base repos (user request; read-only, numbers from READMEs/PRs via summaries, unverified
   unless noted). No candidate is verified on native Windows; none has a task-level train/test split.
