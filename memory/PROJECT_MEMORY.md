@@ -32,6 +32,17 @@ content. `HANDOFF.md` holds procedures; this file holds what happened and what w
 
 ## Log (newest first)
 
+### 2026-12-03 19:30 KST, Home Windows DESKTOP-IJSE4FQ
+
+**Repo base decision: stay on this repo for home skill-distillation tests.**
+
+- No surveyed repo (AMP1, PyRUA-Lean, GaP, KnowinAgent, RAX, ASPIRE, RATs, GO-3 Nano) works as a base on this
+  PC (Windows, no SAM3). The user's reluctance about GPT-as-Policy came from an earlier Agent+WAM experience,
+  not from a structural mismatch: here it is only the simulator transport; routing, skills, harness, split and
+  adoption gate are ours (code-as-policy).
+- Home scope: test whether Opus/Sol can write skills while watching the Qwen 9B router. Company continuation
+  goes through an adapter over AMP; home success rates are not comparable with company AMP numbers.
+
 ### 2026-12-03 19:00 KST, Home Windows DESKTOP-IJSE4FQ
 
 **PyRUA-Lean feasibility test parked; GaP pre-provided skills (open-robot-skills) assessed.**
