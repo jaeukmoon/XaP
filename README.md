@@ -1,6 +1,6 @@
 # RoboDojo skill learning
 
-[Pickup training results and skill revision logs](results/pickup-training/README.md) | [Frozen libraries and dustbin evaluation](bundles/pickup/README.md)
+[Pickup 학습 결과 · 툴 호출 수 · 영상 경로](results/pickup-training/README.md) | [Frozen libraries and dustbin evaluation](bundles/pickup/README.md)
 
 A small router model (Qwen3.8-Flash-Next, Qwen3.5 4B/9B) runs RoboDojo episodes by choosing which
 shared skill to call. Frontier reviewers (Opus through Claude Code, Sol through Codex) read the

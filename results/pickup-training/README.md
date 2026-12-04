@@ -1,64 +1,76 @@
-# How the pickup skills were learned
+# General pickup 스킬 학습 결과
 
-Qwen3.5-9B Q8_0 ran the robot on native RoboDojo. GPT-6.2-Sol edited skill code between evaluations in the December 4 experiments. The router weights stayed fixed. Pickup requires the object to rise more than 10 cm within 200 control steps. Wrist rise and a skill's own success flag can disagree with the evaluator. All counts below use the native decision. Dustbin is a separate transfer task.
+**같은 다섯 물체를 두 번 집는 시험에서, Sol이 그리퍼 방향을 바꾼 뒤 Qwen의 성공은 10회 중 1회에서 5회로 늘었습니다.** 두 번의 성적은 각각 **1/5·0/5 → 2/5·3/5**였습니다. 가장 어려웠던 삽은 이후 다른 스킬로 연습 중 성공했지만, 같은 스킬을 고정 호출해 다시 시험했을 때는 **삽 1/2, 흰 차 0/2**였습니다. 모두 pickup 결과입니다. Dustbin은 이 스킬을 동결한 뒤 별도 장면에서 평가합니다.
 
-## First pickup experiments
-
-The earlier historical development used a different starting library. On the same five practice scenes, it went from **1/5 to 5/5** as the policy was refined to center contact using wrist RGB. Total router requests fell from **44 to 6**, vision requests from **42 to 18**. On the five scheduled validation scenes it went from zero confirmed wins to four. The final version won all four scorable validation episodes. Layout 5 failed to settle twice. The developers had consulted these validation results during refinement. Its released workspace is **fa220f061653**.
-
-In a separate first skill-learning round, the task-naive router copied a height offset and closed in the air. Opus added a single composite pickup tool. On the paired layouts 6–9, the old and new library both scored 0/4. The new library grasped objects in three episodes and lifted them 8.8–9.3 cm. A higher lift alone did not reproduce the grasps. These results predate Sol's feedback experiments. [First-round proposal and videos](../first_task_round_1/)
-
-## Sol first sees native Qwen traces and RGB
-
-The task-naive seed is **a82828565b6b**. Sol received native scores, tool calls, head and wrist images. Each version faced the same five practice scenes. A separate fixed caller tested scissors and shovel. Request counts in the table are totals over five Qwen episodes, including failed calls. They count HTTP inference requests. One Qwen program can execute several skills.
-
-| Version and change | Qwen wins / 5 | Mean score | Router requests | Vision requests | Fixed wins |
-|---|---:|---:|---:|---:|---:|
-| Task-naive seed | 0 | 0.00 | 29 | 116 | — |
-| Composite pickup with head/wrist remeasurement at hover | 2 | 0.40 | 31 | 107 | 0/2 |
-| Correct from achieved hover pose and retry an empty grip | 0 | 0.00 | 60 | 197 | 0/2 |
-| Match the wrist contact point in the head view before descent | 0 | 0.00 | 22 | 94 | 0/2 |
-| Unchanged third version, fresh repeat | 0 | 0.00 | 20 | 65 | — |
-
-The first edit picked up the shell and white car. Later traces recorded missed descent tolerances and missing landmark matches. The 31 distinct episodes comprise five seed episodes reused once, 15 revised Qwen episodes, six fixed calls and five final repeats.
-
-## Repeated Qwen practice and a fixed-caller diagnostic before each edit
-
-This block started from the successful first pilot edit. The two columns of five wins use the same five layouts on separate, fresh simulator starts. An edit had to beat the incumbent's practice ranking to become the next parent. Revisions 2, 3 and 4 each started from revision 1. The fixed calls in each revision directory evaluated its **parent** before the edit.
-
-| Qwen version | First / 5 | Repeat / 5 | Mean score | Router requests (10) | Vision requests (10) |
-|---|---:|---:|---:|---:|---:|
-| Pilot winner, measured again | 1 | 0 | 0.10 | 82 | 298 |
-| Recover from missed hover using the achieved pose | 1 | 2 | 0.30 | 39 | 261 |
-| Adjust closing direction using the wrist image | 0 | 1 | 0.10 | 66 | 258 |
-| Correct horizontal contact immediately before descent | 1 | 2 | 0.30 | 64 | 297 |
-| Rotate across the width of an elongated target | 2 | 3 | 0.50 | 61 | 239 |
-
-The last library (**cadef3749dac**) won on scissors and the blue car in both repeats. Each of its 31 executed pickup calls used the intended target and requested lift. It missed the predeclared minimum of three wins in **each** repeat. The reserved pickup confirmation and twelve-task training did not run. [Input Sol received](evidence/repeated-pickup-author-input.txt) · [Parent-to-candidate code changes](reviewed-edits.json)
-
-## What changed when Sol could request another simulator run
-
-| Feedback or intervention, in order | What was observed after the change |
+| 보고 싶은 내용 | 바로 가기 |
 |---|---|
-| Show RGB around the actual closing step and add empty-grip recovery | Qwen won 1/5 and 1/5. Only one of 24 closing transitions had coincided exactly with a regularly sampled feedback image in an earlier audit. |
-| Give Sol a success and a failure per object, then return its own four new fixed/Qwen outcomes before the second edit | First edit lost all four hard-object trials. Frozen second edit won 1/5 and 2/5 under Qwen. |
-| Replay identical successful action sequences, then test localization on matching robot poses | Both shovel and car trajectories won twice in fresh runs. New renders of matching poses shifted estimated locations by up to 2.70 cm in the tested cases. |
-| Let Sol run its locator code on recorded practice images and replies | Valid fixes rose from 4/12 to 12/12 across two locator versions. Four fresh fixed skill calls with the latter all failed. |
-| Feed back jaw opening, wrist pose and RGB around contact | First edit scored 0/2, final edit 0/4 fixed. On both car trials the wrist rose over 10 cm and the evaluator scored zero. |
-| Let Sol choose a scene, edit and rerun Qwen | Three development attempts gave one win on scissors with the unchanged starting version. The submission lost all four fresh fixed calls. |
-| Compare holding a closed jaw with lifting farther from two identical car grasps | Hold scored 0/2, extra lift 2/2. Both source grasps came from the white-car layout. |
-| Give Sol the paired lift evidence and let it practice again | Three Qwen development attempts lost. The frozen edit **89bdb04936de** won both independent car calls (116 and 122 steps) and neither shovel call, for 2/4 fixed. |
-| Lower the closure target on two previously empty shovel grasps | Measured closure moved down 1.96 and 1.91 cm. Both original controls and both lower grasps closed empty, scoring 0/2 in each condition. |
-| Let Sol choose new Qwen trials using the closing-height evidence | A first revision missed the shovel. **f910b59c8ff6** then won with one Qwen request on the car (121 steps, 7 vision requests) and one on the shovel (154 steps, 13 vision requests). Fresh fixed calls gave 0/2 car and 1/2 shovel. No full five-layout Qwen panel was run on this version. |
-| Provide nine examples of held and empty grasps across the practice objects | The first new car practice succeeded at step 114. The follow-up was interrupted before a submitted version or independent qualification. Sol had also requested a scissors trial with the same code; the controller recorded no official outcome for that request. |
+| 학습 전부터 Sol 수정 3회까지 호출 수와 성공률 | [첫 학습 표](#pilot) |
+| 가장 재현성 좋았던 Sol 버전이 나온 과정 | [같은 장면 두 번씩 평가한 표](#repeat) |
+| Sol이 시뮬레이션 결과를 보고 다시 수정한 과정 | [실험별 변경과 결과](#interactive) |
+| 특정 버전·장면의 MP4 경로 | [영상 목록 289편](VIDEOS.md) |
+| 스킬 코드에서 실제로 바뀐 줄 | [수정별 부모 버전과 코드 diff](reviewed-edits.json) |
 
-The interactive regrasp revision tried a new contact after an empty closure and raised the wrist during the retry closure. The successful shovel trial moved to a different contact and closed again within a single pickup dispatch. Those two changes took effect together. Training successes from one skill and independent successes from a different skill cannot be pooled. [Sol's practice choices](sol-practice-decisions.json) · [Feedback at submission](evidence/interactive-regrasp-author-input.txt) · [Shovel miss](evidence/interactive-shovel-miss.png) · [Shovel success](evidence/interactive-shovel-success.png) · [Contact-aligned input](evidence/shovel-at-gripper-closure.png)
+**호출 수 읽는 법.** ‘라우터’는 다음 행동을 고르도록 Qwen에 보낸 요청 수, ‘스킬’은 선택한 프로그램이 실제로 호출한 Python 스킬 수, ‘비전’은 물체 위치나 접촉점을 확인하려고 이미지와 함께 보낸 모델 요청 수입니다. Qwen 응답 하나가 여러 스킬을 실행할 수 있고, 스킬 하나가 여러 이미지를 물어볼 수 있습니다. 표의 호출 수는 해당 행의 모든 에피소드 **합계**입니다. 고정 호출에서는 하네스가 직접 스킬을 실행하므로 라우터 요청은 0입니다. 옛 로그에서 계측하지 않은 항목은 ‘미기록’으로 표시했습니다.
 
-## Inspect the underlying logs
+**채점 조건.** Qwen3.5-9B Q8_0의 가중치는 고정했습니다. 학습한 대상은 Python 스킬과 초기 실험의 라우터 지침입니다. 집 RTX 3090에서 seed 0, 장면 0–4(가위·삽·소라·흰 차·파란 차)를 사용했습니다. 공식 pickup 성공 조건은 200스텝 안에 **물체 자체가 10cm를 초과해 올라가는 것**입니다. 손목이 10cm 올라가도 실패할 수 있습니다. 이 과제에서 공식 점수는 실패 0, 성공 1이므로 평균 점수는 채점된 에피소드의 성공 비율과 같습니다.
 
-- [Panel totals](panel-totals.csv) groups verified episodes by study, stage, caller and content hash, with repetitions shown separately. The denominator counts eligible official scores in each group.
-- [Scored episodes](episodes.csv) contains 277 unique native receipts from the historical Q8 and Sol runs included here. Each row gives the study, relative case path, caller, library hash, layout, steps, score, request counts and SHA-256 of the original native receipt. Empty fields indicate unavailable instrumentation. The early Opus comparison is documented separately above.
-- [Unscored attempts](unscored-attempts.csv) lists 32 recorded attempts with missing or ineligible official outcomes. Some failures happen before an episode ID is assigned.
-- [Router turns](router-turns.jsonl) contains 1,178 recorded decisions from the scored episodes. Join on episode_id to inspect the invoked tools, dispatched skills, arguments and control-step boundaries. Older logs can lack dispatch detail.
-- [Edit history](reviewed-edits.json) covers 28 revision records, with exact code and prompt diffs when content changed. [Interactive decisions](sol-practice-decisions.json) records the 13 practice/submit actions persisted by the dialogue controller. The two author-input packets retain the recorded feedback text with machine-local path prefixes removed.
-- The controlled diagnostic logs record [identical-command replays](same-commands.json), [post-grasp lift pairs](paired-postgrasp-lift.json), and [shovel closing-height pairs](paired-shovel-closing-height.json). These branches belong to their own comparisons and are excluded from the five-scene Qwen averages.
+## 이전에 만든 두 가지 비교 결과
+
+- **기존 pickup 전용 스킬.** 별도의 시작 라이브러리에서 손목 RGB로 접촉점을 맞추는 방식까지 개발했습니다. 같은 연습 장면에서 **1/5 → 5/5**, 라우터 **44 → 6회**, 비전 **42 → 18회**였습니다. 최종 버전의 실제 스킬 호출은 6회이고 이 비교의 시작 버전에서는 스킬 호출 수가 미기록입니다. 검증 장면 5–9는 0승에서 4승으로 늘었습니다. 최종판은 5개 중 4개가 채점되어 모두 성공했고, 장면 5는 초기화가 두 번 실패했습니다. 검증 결과를 개발 중 여러 번 확인한 이력이 있습니다. [수정 전 영상 경로](VIDEOS.md#study-pickup_q8_before_skill_refinement) · [최종판 영상 경로](VIDEOS.md#study-pickup_q8_wrist_centered_contact)
+- **첫 Opus 실험.** 기본 스킬은 예시의 높이 오프셋을 복사해 허공에서 그리퍼를 닫았습니다. Opus가 찾기·접근·닫기·들기를 하나로 묶은 뒤, 같은 장면 6–9에서 성공은 **0/4 → 0/4**, 평균 점수는 **0 → 0**이었습니다. 수정 후 세 번 실제로 잡아 8.8–9.3cm 들었습니다. 아래 세 영상은 GitHub에서 바로 열 수 있습니다. [장면 6 수정 전](../first_task_round_1/layout06_before_seed.mp4) · [장면 6 수정 후](../first_task_round_1/layout06_after_opus_pick_up.mp4) · [장면 9 수정 후](../first_task_round_1/layout09_after_opus_pick_up.mp4)
+
+<a id="pilot"></a>
+## 1. Sol에게 Qwen의 시뮬레이션 화면과 호출 기록을 보여준 첫 학습
+
+기본 스킬로 5개 장면을 평가하고, 매 수정 때 Sol에게 머리·손목 RGB, Qwen이 실행한 코드, 공식 점수를 돌려줬습니다. Sol은 스킬을 수정하고 Qwen이 새 스킬로 같은 5개 장면을 실행했습니다. 별도로 실패 장면 중 가위와 삽에서 집기 스킬만 고정 호출했습니다.
+
+| 버전과 Sol의 수정 | Qwen 성공 | 평균 점수 | 라우터 | 스킬 | 비전 | 고정 호출 성공 | 영상 경로 |
+|---|---:|---:|---:|---:|---:|---:|---|
+| 학습 전 기본 스킬 | 0/5 | 0.00 | 29 | 62 | 116 | — | [기본](VIDEOS.md#study-reused-pilot-seed) |
+| 1차. 물체 위에서 머리·손목으로 접촉점을 재측정하고 한 스킬에서 집기와 들기 수행 | 2/5 | 0.40 | 31 | 17 | 107 | 0/2 | [1차 영상](VIDEOS.md#video-sol_visual_pickup-33b5c7c2e73c) |
+| 2차. 실제 도달한 손목 위치에서 보정하고 빈 그립 재시도 | 0/5 | 0.00 | 60 | 46 | 197 | 0/2 | [2차 영상](VIDEOS.md#video-sol_visual_pickup-b491143b5dd3) |
+| 3차. 하강 전 손목 영상의 접촉점을 머리 영상에서도 찾아 정렬 | 0/5 | 0.00 | 22 | 15 | 94 | 0/2 | [3차 영상](VIDEOS.md#video-sol_visual_pickup-9e61c4f882a1) |
+| 3차 코드를 동결하고 같은 장면 재시험 | 0/5 | 0.00 | 20 | 13 | 65 | — | [같은 버전의 repeat_qwen 경로](VIDEOS.md#video-sol_visual_pickup-9e61c4f882a1) |
+
+1차에서 소라는 129스텝, 흰 차는 118스텝에 성공했습니다. 2차에서는 하강 오차가 허용 범위를 벗어나 중단했고, 3차에서는 두 영상의 대응점을 못 찾거나 두 관측이 맞지 않았습니다. 고정 호출 6회의 비전 요청은 버전별 17·31·25회였습니다. 기본 5편, 수정 후 15편, 고정 6편, 마지막 반복 5편을 합쳐 고유 에피소드 31편입니다.
+
+<a id="repeat"></a>
+## 2. 같은 장면을 두 번씩 반복하고, 수정 전에 스킬 단독 결과도 제공
+
+첫 학습에서 2/5였던 1차 버전을 출발점으로 삼았습니다. 수정할 때마다 **부모 버전의 고정 호출 결과**를 먼저 Sol에게 주고, 새 버전은 같은 5개 장면에서 2회 평가했습니다. 2·3·4차가 모두 1차를 부모로 삼았습니다. 아래 호출 수는 매 행 Qwen 10편 기준입니다.
+
+| 버전과 변경 | 1회차 | 2회차 | 평균 점수 | 라우터 | 스킬 | 비전 | 영상 경로 |
+|---|---:|---:|---:|---:|---:|---:|---|
+| 첫 학습의 1차 버전을 새로 평가 | 1/5 | 0/5 | 0.10 | 82 | 47 | 298 | [시작 버전](VIDEOS.md#video-sol_pickup_readiness-33b5c7c2e73c) |
+| 1차. 접근에 실패해도 실제 자세에서 다시 관측해 집기 | 1/5 | 2/5 | 0.30 | 39 | 33 | 261 | [1차](VIDEOS.md#video-sol_pickup_readiness-93a2f5c753bb) |
+| 2차. 손목 영상에서 긴 축을 찾아 그리퍼 닫힘 방향 수정 | 0/5 | 1/5 | 0.10 | 66 | 33 | 258 | [2차](VIDEOS.md#video-sol_pickup_readiness-5405d0b7a3ab) |
+| 3차. 하강 직전에 수평 접촉점 보정 | 1/5 | 2/5 | 0.30 | 64 | 37 | 297 | [3차](VIDEOS.md#video-sol_pickup_readiness-10e0a1742cd4) |
+| 4차. 길쭉한 물체는 접촉점을 유지하고 폭 방향으로 집도록 회전 | **2/5** | **3/5** | **0.50** | **61** | **31** | **239** | [4차](VIDEOS.md#video-sol_pickup_readiness-cadef3749dac) |
+
+4차는 가위와 파란 차를 두 번 모두 집었습니다. 집기 호출 31회 모두 물체 이름과 요청 높이는 맞았습니다. **각 반복에서 최소 3/5**라는 기준에는 첫 반복이 미달해 별도 확인용 장면과 12과제 학습으로 넘어가지 않았습니다. [4차 수정 전 Sol이 받은 피드백](evidence/repeated-pickup-author-input.txt) · [4차 실제 코드 변경](edits/93a2f5c753bb-to-cadef3749dac.diff)
+
+<a id="interactive"></a>
+## 3. Sol이 직접 장면을 고르고, 실행 결과를 받아 다시 수정
+
+| 학습에 추가한 정보 또는 실험 | 관찰한 결과 | 라우터 / 스킬 / 비전 합계 | 영상·근거 |
+|---|---|---|---|
+| 실제 그리퍼가 닫힌 순간의 머리·손목 RGB 제공. 빈손이면 새 접촉점에서 회복하도록 수정 | Qwen **1/5, 1/5**. 기존 40스텝 간격 이미지는 24회 닫힘 중 1회만 정확히 포착 | 91 / 33 / 250 (Qwen 10편) | [영상 경로](VIDEOS.md#study-sol_pickup_contact_feedback) · [닫힘 순간 RGB](evidence/shovel-at-gripper-closure.png) |
+| 물체별 성공·실패 예시를 주고, Sol의 첫 수정 결과까지 반환 | 첫 수정은 삽·흰 차에서 고정 0/2, Qwen 0/2. 두 번째 수정은 Qwen **1/5, 2/5** | 첫 수정 Qwen 24 / 12 / 90, 고정 0 / 2 / 25. 두 번째 Qwen 62 / 32 / 274 | [두 수정의 영상](VIDEOS.md#study-sol_pickup_simulator_workshop) |
+| 이전에 성공한 삽·흰 차 동작을 그대로 재생 | 각 2/2 성공. 그런데 같은 자세에서 새로 렌더링한 영상으로 추정한 위치는 최대 2.70cm 차이 | 기록된 명령을 재생 | [4편 경로](VIDEOS.md#study-sol_pickup_same_commands) |
+| Sol이 녹화한 실제 화면과 Qwen 응답으로 위치 추정 코드를 실행하면서 수정 | 유효한 위치 추정 **4/12 → 12/12**. 수정 후 독립적으로 스킬만 4회 호출한 집기는 **0/4** | 고정 0 / 4 / 34 | [실제 집기 4편](VIDEOS.md#study-sol_pickup_executable_practice_images) |
+| 그리퍼 벌어짐·손목 자세·접촉 영상을 보고 파지 동작 수정 | 첫 고정 시험 0/2, 두 번째 수정의 독립 고정 시험 **0/4**. 흰 차 두 번 모두 손목은 10cm 넘게 상승했지만 공식 점수 0 | 첫 0 / 2 / 20, 최종 0 / 4 / 42 | [영상 경로](VIDEOS.md#study-sol_pickup_grasp_control) |
+| Sol이 연습 물체와 수정 시점을 선택. 실제 Qwen 결과를 매회 반환 | 기존 스킬로 가위 1회 성공, 다음 가위·소라 실패. 세 연습 뒤 제출한 버전은 고정 **0/4** | Qwen 16 / 7 / 54, 제출판 고정 0 / 4 / 35 | [연습·고정 영상](VIDEOS.md#study-sol_directed_qwen_pickup_practice) |
+| 같은 흰 차 파지에서 닫은 채 유지하기와 추가로 들어 올리기 비교 | 두 파지 모두 유지 **0/2**, 추가 상승 **2/2**. 같은 장면에서 얻은 두 파지 | 동작 분기 재생 | [4편 경로](VIDEOS.md#study-sol_pickup_paired_postgrasp_lift) |
+| 추가 상승 실험 결과를 주고 Sol이 다시 연습 | Qwen 연습 0/3. 제출판 고정 호출에서 **흰 차 2/2**(116·122스텝), **삽 0/2** | Qwen 26 / 9 / 76, 고정 0 / 4 / 40 | [연습·고정 영상](VIDEOS.md#study-sol_pickup_lift_feedback) |
+| 삽을 빈손으로 잡은 두 궤적에서 닫힘 높이만 변경 | 실제로 1.96cm·1.91cm 낮아졌지만 원래 높이 0/2, 낮춘 높이 0/2 | 동작 분기 재생 | [4편 경로](VIDEOS.md#study-sol_pickup_paired_shovel_closing_height) |
+| 빈 그립 뒤 새 접촉점을 찾고, 재시도할 때 닫으면서 약간 상승 | 첫 수정으로 삽 실패. 다음 수정은 **같은 코드**로 흰 차와 삽에 각각 성공. 새 고정 실행에서는 **흰 차 0/2, 삽 1/2** | 첫 삽 1 / 1 / 12, 흰 차 1 / 1 / 7, 성공한 삽 1 / 1 / 13, 독립 고정 0 / 4 / 45 | [수정 전후 영상](VIDEOS.md#study-sol_pickup_closing_height_feedback) · [Sol에게 준 피드백](evidence/interactive-regrasp-author-input.txt) |
+| 잡힌 예시와 빈 그립 예시 9개를 주고 다음 물체를 선택 | 첫 흰 차가 114스텝에 성공. 다음 가위를 요청한 뒤 실험 중지. 이 버전의 독립 재시험 결과는 없음 | 흰 차 1 / 1 / 7 | [흰 차 영상 경로](VIDEOS.md#study-sol_pickup_broader_contact_practice) |
+
+삽에 성공한 버전에서는 **Qwen 요청 1회 → 집기 스킬 1회 → 스킬 안에서 두 번 잡기 시도**가 일어났습니다. 첫 지점에서 빈손으로 닫힌 뒤, 수평으로 11.68cm 떨어진 지점을 다시 잡아 154스텝에 성공했습니다. 재시도 위치와 닫는 동작을 함께 바꿨으므로 어느 하나의 효과만 분리할 수는 없습니다. [삽 실패 화면](evidence/interactive-shovel-miss.png) · [삽 성공 화면](evidence/interactive-shovel-success.png)
+
+## 원본 로그와 영상 찾기
+
+- [영상 목록](VIDEOS.md)에서 회차별 **실제 MP4 파일 경로**를 복사할 수 있습니다. 예를 들어 삽에 성공한 실행은 집 PC의 `D:/RoboDojoExperiments/sol_pickup_closing_height_feedback_20261204/turn_3/qwen_practice/attempt_1/general_pickup/0001/native/sensors.mp4`입니다. 원본은 일반 집기 277편과 동작 비교 12편입니다. [277편 CSV](video-index.csv) · [동작 비교 12편 CSV](diagnostic-video-index.csv)
+- [회차별 집계](panel-totals.csv)에 80개 그룹의 채점 편수, 성공 수, 점수, 라우터·스킬·비전 호출 수가 있습니다. [에피소드별 기록](episodes.csv)의 공식 채점 277건은 원본 SHA-256까지 대조했습니다. [미채점 시도](unscored-attempts.csv) 32건은 따로 기록했습니다.
+- [라우터 로그](router-turns.jsonl)는 기록된 결정 1,178건입니다. 에피소드 ID로 영상 색인과 연결하면 스킬 이름, 인자, 시작·종료 스텝을 확인할 수 있습니다. 초기 로그 29편은 실제 스킬 호출 횟수 계측이 없어 비워 두었습니다.
+- [수정 이력](reviewed-edits.json)은 부모 버전·수정 결과·코드 diff를 28건의 수정 검토 기록에 연결합니다. [Sol의 연습 선택](sol-practice-decisions.json)은 완료된 연습 요청·제출 13건을 담고 있습니다. 같은 버전으로 연습만 한 경우도 구분했습니다.
