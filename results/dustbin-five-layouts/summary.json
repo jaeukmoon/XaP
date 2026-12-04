@@ -1,0 +1,94 @@
+[
+  {
+    "id": "dustbin_five_layouts_untrained",
+    "model": "Qwen3.5-9B-Q8_0",
+    "dataset": "put_bottles_into_dustbin seed 0 layouts 0-4",
+    "stage": "untrained",
+    "version": "a82828565b6b",
+    "attempts": 5,
+    "wins": 0,
+    "success_rate": 0.0,
+    "mean_native_score": 0.0,
+    "scores_by_layout": [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "router_requests": 51,
+    "skill_dispatches": 63,
+    "vision_requests": 202,
+    "policy_steps": 1261,
+    "hold_steps": 2239
+  },
+  {
+    "id": "dustbin_five_layouts_sol-repeated-pickup",
+    "model": "Qwen3.5-9B-Q8_0",
+    "dataset": "put_bottles_into_dustbin seed 0 layouts 0-4",
+    "stage": "sol-repeated-pickup",
+    "version": "cadef3749dac",
+    "attempts": 5,
+    "wins": 0,
+    "success_rate": 0.0,
+    "mean_native_score": 0.0,
+    "scores_by_layout": [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "router_requests": 18,
+    "skill_dispatches": 5,
+    "vision_requests": 38,
+    "policy_steps": 246,
+    "hold_steps": 3254
+  },
+  {
+    "id": "dustbin_five_layouts_sol-regrasp",
+    "model": "Qwen3.5-9B-Q8_0",
+    "dataset": "put_bottles_into_dustbin seed 0 layouts 0-4",
+    "stage": "sol-regrasp",
+    "version": "f910b59c8ff6",
+    "attempts": 5,
+    "wins": 0,
+    "success_rate": 0.0,
+    "mean_native_score": 0.0,
+    "scores_by_layout": [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "router_requests": 53,
+    "skill_dispatches": 55,
+    "vision_requests": 335,
+    "policy_steps": 2292,
+    "hold_steps": 1208
+  },
+  {
+    "id": "dustbin_five_layouts_historical-pickup",
+    "model": "Qwen3.5-9B-Q8_0",
+    "dataset": "put_bottles_into_dustbin seed 0 layouts 0-4",
+    "stage": "historical-pickup",
+    "version": "fa220f061653",
+    "attempts": 5,
+    "wins": 0,
+    "success_rate": 0.0,
+    "mean_native_score": 0.0,
+    "scores_by_layout": [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "router_requests": 60,
+    "skill_dispatches": 59,
+    "vision_requests": 153,
+    "policy_steps": 2876,
+    "hold_steps": 624
+  }
+]
