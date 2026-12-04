@@ -91,7 +91,10 @@ class NativeBackend:
     {"kind": "chat", "base_url", "model", "api_key_env"} or {"kind": "scripted", "calls": [...]}.
     """
 
-    def __init__(self, simulator, router, max_calls=20, camera="cam_high", vision=None):
+    def __init__(self, simulator, router, max_calls=20, camera="cam_high", vision=None, hold_to_deadline=False,
+                 record_practice_views=False):
+        self.record_practice_views = record_practice_views
+        self.hold_to_deadline = hold_to_deadline
         self.simulator, self.router, self.max_calls, self.camera = dict(simulator), dict(router), max_calls, camera
         # VLM for perception skills; defaults to the router's own endpoint when the router is a chat model.
         if vision is None and self.router.get("kind") == "chat":
@@ -114,6 +117,9 @@ class NativeBackend:
         kind = spec.pop("kind")
         if kind == "scripted":
             return ScriptedRouter(spec["calls"])
+        if kind == "fixed_pickup":
+            from .pickup_practice import FixedPickup
+            return FixedPickup()
         if kind == "chat":
             key_env = spec.pop("api_key_env", None)
             return ChatRouter(api_key=os.environ.get(key_env) if key_env else None, **spec)
@@ -124,7 +130,7 @@ class NativeBackend:
         import time
         from .library import version
         from .native.program import require_observation_protocol, run_episode
-        from .native.robot import Robot
+        from .native.robot import EpisodeEnded, Robot
         from .native.sim import Simulator
         observation_protocol = require_observation_protocol(workspace)
         output = Path(output)
@@ -158,11 +164,25 @@ class NativeBackend:
                 metadata["phase_seconds"][phase] = now - phase_start
                 phase, phase_start = "policy", now
                 vision = self.make_vision()
-                robot = Robot(sim.rpc, reset["episode_id"], vlm=vision)
+                from .pickup_practice import PracticeViews
+                views = PracticeViews() if self.record_practice_views else None
+                robot = Robot(sim.rpc, reset["episode_id"], vlm=vision, on_observation=views)
                 router = self.make_router()
                 try:
                     summary = run_episode(robot, workspace, task, router, output / "router.jsonl",
                                           self.max_calls, self.camera)
+                    if views is not None:
+                        summary["review_image_steps"] = views.write(output / "practice_rgb.png")
+                        summary["instruction"] = robot.instruction
+                        robot._on_observation = None
+                    if self.hold_to_deadline and not robot.ended:
+                        policy_steps = robot.step_id
+                        try:
+                            robot.hold(robot.remaining_steps)
+                        except EpisodeEnded:
+                            pass
+                        summary.update(policy_steps=policy_steps, steps=robot.step_id,
+                                       hold_steps=robot.step_id - policy_steps, success=robot.success)
                     if not robot.ended:
                         sim.finish("router_stopped", robot.step_id)
                 except Exception:

@@ -25,7 +25,9 @@ def files(root):
 def version(root):
     """Content hash over relative paths and bytes; identical libraries share a version."""
     digest = hashlib.sha256()
-    for path in files(root):
+    # Published snapshots use Windows path order. Reproduce it on case-sensitive hosts.
+    paths = files(root)
+    for path in sorted(paths, key=lambda p: tuple(part.casefold() for part in p.relative_to(root).parts)):
         digest.update(path.relative_to(root).as_posix().encode() + b"\0" + path.read_bytes() + b"\0")
     return digest.hexdigest()[:12]
 

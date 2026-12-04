@@ -18,7 +18,8 @@ class EpisodeEnded(Exception):
 
 
 class Robot:
-    def __init__(self, rpc, episode_id, step_id=0, vlm=None):
+    def __init__(self, rpc, episode_id, step_id=0, vlm=None, on_observation=None):
+        self._on_observation = on_observation
         self._rpc, self.episode_id, self.step_id = rpc, episode_id, step_id
         self.vlm = vlm  # optional callable(prompt, png_bytes) -> text, for perception skills
         self.ended = self.success = False
@@ -36,6 +37,8 @@ class Robot:
                 if rgb.dtype != np.uint8 or rgb.ndim != 3 or rgb.shape[2] not in (3, 4):
                     raise ValueError(f"{name} must be an RGB camera frame")
                 obs[name] = rgb[:, :, :3].copy()
+        if self._on_observation is not None:
+            self._on_observation(self.step_id, obs)
         return obs
 
     # ---- reading -------------------------------------------------------------------------

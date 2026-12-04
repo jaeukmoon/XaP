@@ -1,0 +1,22 @@
+backend:
+  kind: native
+  max_calls: 12
+  simulator:
+    python: /opt/robodojo-env/bin/python
+    source: /opt/RoboDojo
+    bridge_source: /opt/GPT-as-Policy
+    graphics_api: vulkan
+    startup_timeout_s: 180
+    rpc_timeout_s: 300
+  router:
+    kind: chat
+    base_url: http://127.0.0.1:18090/v1
+    model: qwen3.5-9b
+    api_key_env: null
+    max_tokens: 1200
+    temperature: 0.0
+    extra_body:
+      chat_template_kwargs:
+        enable_thinking: false
+  hold_to_deadline: true
+  record_practice_views: true

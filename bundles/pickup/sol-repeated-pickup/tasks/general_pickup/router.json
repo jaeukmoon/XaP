@@ -1,0 +1,6 @@
+{
+  "note": "Call manipulate.pick_up once with the target object phrase from the instruction and the lift distance in metres. Stop with its reason if it fails. End the task only after the result confirms pickup.",
+  "tools": {
+    "manipulate.pick_up": {"skill": "manipulate.pick_up"}
+  }
+}
