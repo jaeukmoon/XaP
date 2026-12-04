@@ -1,0 +1,64 @@
+--- a/skills/manipulate.py
++++ b/skills/manipulate.py
+@@ -13,6 +13,8 @@
+ CONTACT_CLEARANCE_M = 0.02
+ MOVE_TOLERANCE_M = 0.005  # Public move_eef position tolerance.
+ GRIPPER_STEPS = 15  # Measured close duration in the practice traces.
++PREGRASP_MAX_SHIFT_M = 0.03
++PREGRASP_RAY_GAP_M = 0.015
+ 
+ 
+ def _move_down(robot, arm, point, closed):
+@@ -32,6 +34,23 @@
+         robot, "cam_high", u, v, wrist, near["measured"]["u"], near["measured"]["v"])
+     result["measured"]["head_pixel"] = [u, v]
+     return result
++
++
++def _pregrasp_shift(robot, wrist, target, hover):
++    # Reobserve from the aligned wrist, using the same head landmark as a reference.
++    near = robot_io._point_at(robot, wrist, target, refine=False)
++    if not near["ok"]:
++        return None
++    candidate = camera_calibration._triangulate(
++        robot, "cam_high", *hover["head_pixel"], wrist, near["measured"]["u"], near["measured"]["v"])
++    if not candidate["ok"] or candidate["measured"]["ray_gap_m"] > PREGRASP_RAY_GAP_M:
++        return None
++    shift = np.asarray(candidate["measured"]["point"]) - hover["point"]
++    if abs(shift[2]) > CONTACT_CLEARANCE_M:
++        return None
++    if 2 * MOVE_TOLERANCE_M < np.linalg.norm(shift[:2]) <= PREGRASP_MAX_SHIFT_M:
++        return shift[:2]
++    return None
+ 
+ 
+ def pick_up(robot, target, lift_m=0.10):
+@@ -81,11 +100,16 @@
+             reason = "the new point is too far from the initial estimate or is above the gripper"
+             continue
+         measured.update(hover_point=point.tolist(), ray_gap_m=fresh["measured"]["ray_gap_m"])
++        grasp_point = point.copy()
+         if clearance is not None:
+             aligned = _move_down(robot, arm, [*point[:2], tip[2]], closed=False)
+             if not aligned["ok"]:
+                 reason = aligned["why"]
+                 continue
++            shift = _pregrasp_shift(robot, wrist, visual_target, fresh["measured"])
++            if shift is not None:
++                grasp_point[:2] += shift
++                measured["pregrasp_shift_xy_m"] = shift.round(4).tolist()
+         # From a partially reached hover, align during the open-gripper descent.
+         break
+     else:
+@@ -93,9 +117,9 @@
+ 
+     if robot.remaining_steps <= GRIPPER_STEPS:
+         return finish(False, "too few steps to descend and lift; use a fresh episode")
+-    descent = _move_down(robot, arm, point, closed=False)
++    descent = _move_down(robot, arm, grasp_point, closed=False)
+     tip = np.asarray(robot_io.arm_state(robot, arm)["measured"]["position"])
+-    offset = tip - point
++    offset = tip - grasp_point
+     measured["contact_point"] = tip.tolist()
+     if not descent["ok"] and not (
+         np.linalg.norm(offset[:2]) <= 2 * MOVE_TOLERANCE_M

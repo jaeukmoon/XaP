@@ -1,0 +1,140 @@
+--- a/skills/manipulate.py
++++ b/skills/manipulate.py
+@@ -16,6 +16,7 @@
+ CONTACT_CLEARANCE_M = 0.02
+ MOVE_TOLERANCE_M = 0.005  # Public move_eef position tolerance.
+ GRIPPER_STEPS = 15  # Measured close duration in the practice traces.
++REGRASP_DEPTH_M = 0.02
+ 
+ 
+ def _move_down(robot, arm, point, closed, yaw=0.0):
+@@ -350,6 +351,39 @@
+     return result
+ 
+ 
++
++def _grasp_and_lift(robot, arm, point, yaw, lift_m, measured):
++    descent = _move_down(robot, arm, point, closed=False, yaw=yaw)
++    tip = np.asarray(robot_io.arm_state(robot, arm)["measured"]["position"])
++    offset = tip - point
++    measured["contact_point"] = tip.tolist()
++    if not descent["ok"] and not (
++        np.linalg.norm(offset[:2]) <= 2 * MOVE_TOLERANCE_M
++        and 0 <= offset[2] <= CONTACT_CLEARANCE_M
++    ):
++        return "descent", f"descent stopped outside grasp range: {descent['why']}"
++    if robot.remaining_steps <= GRIPPER_STEPS:
++        return "blocked", "too few steps to close and lift"
++
++    grip = robot.set_gripper(arm, True)
++    opening = robot.opening(arm)
++    measured.update(opening_at_close=opening, opening=opening)
++    if opening <= 0:
++        return "empty", "the gripper closed without retaining contact"
++    if not grip["ok"]:
++        return "blocked", f"the gripper could not close: {grip['why']}"
++
++    tip = np.asarray(robot_io.arm_state(robot, arm)["measured"]["position"])
++    lift = _move_down(robot, arm, tip + [0, 0, lift_m + MOVE_TOLERANCE_M], closed=True, yaw=yaw)
++    raised = np.asarray(robot_io.arm_state(robot, arm)["measured"]["position"]) - tip
++    measured.update(gripper_rise_m=round(float(raised[2]), 4), opening=robot.opening(arm))
++    if not lift["ok"]:
++        return "blocked", f"the vertical lift was blocked: {lift['why']}"
++    if measured["opening"] <= 0:
++        return "slip", "the gripper lost contact during the lift"
++    return None, raised
++
++
+ def pick_up(robot, target, lift_m=0.10):
+     """Pick up a described object and lift it straight up by lift_m metres; pass the object description from the instruction."""
+     if not isinstance(target, str) or not target.strip() or not camera_calibration._finite(lift_m) or lift_m <= 0:
+@@ -416,32 +450,63 @@
+     else:
+         return finish(False, f"no reliable observation at hover: {reason}. Check that the target is visible and reachable before retrying.")
+ 
+-    if robot.remaining_steps <= GRIPPER_STEPS:
+-        return finish(False, "too few steps to descend and lift; use a fresh episode")
+-    descent = _move_down(robot, arm, point, closed=False, yaw=grasp_yaw)
+-    tip = np.asarray(robot_io.arm_state(robot, arm)["measured"]["position"])
+-    offset = tip - point
+-    measured["contact_point"] = tip.tolist()
+-    if not descent["ok"] and not (
+-        np.linalg.norm(offset[:2]) <= 2 * MOVE_TOLERANCE_M
+-        and 0 <= offset[2] <= CONTACT_CLEARANCE_M
+-    ):
+-        return finish(False, f"descent stopped outside grasp range: {descent['why']}")
+-    if robot.remaining_steps <= GRIPPER_STEPS:
+-        return finish(False, "too few steps to close and lift; use a fresh episode")
+-
+-    grip = robot.set_gripper(arm, True)
+-    measured["opening"] = robot.opening(arm)
+-    if not grip["ok"] or measured["opening"] <= 0:
+-        return finish(False, "the gripper closed empty or could not close; try a clearer view of the graspable part")
+-    tip = np.asarray(robot_io.arm_state(robot, arm)["measured"]["position"])
+-    lift = _move_down(robot, arm, tip + [0, 0, lift_m + MOVE_TOLERANCE_M], closed=True, yaw=grasp_yaw)
+-    raised = np.asarray(robot_io.arm_state(robot, arm)["measured"]["position"]) - tip
+-    measured.update(gripper_rise_m=round(float(raised[2]), 4), opening=robot.opening(arm))
+-    if not lift["ok"]:
+-        return finish(False, f"the vertical lift was blocked: {lift['why']}")
+-    if measured["opening"] <= 0:
+-        return finish(False, "the gripper lost the object during the lift; reobserve it before retrying")
++    attempts = measured["grasp_attempts"] = []
++    lowered = reoriented = False
++    for _ in range(3):
++        if robot.remaining_steps <= GRIPPER_STEPS:
++            return finish(False, "too few steps to descend and lift")
++        grasp_point = point - [0, 0, REGRASP_DEPTH_M] if lowered else point
++        attempt = {"grasp_yaw_deg": round(float(np.rad2deg(grasp_yaw)), 1)}
++        outcome, detail = _grasp_and_lift(robot, arm, grasp_point, grasp_yaw, lift_m, attempt)
++        attempts.append({**attempt, "outcome": outcome or "held"})
++        for key in ("opening_at_close", "opening", "gripper_rise_m"):
++            measured.pop(key, None)
++        measured.update(attempt)
++        if outcome is None:
++            raised = detail
++            break
++        if outcome == "blocked" or robot.remaining_steps <= 2 * GRIPPER_STEPS:
++            return finish(False, detail)
++        if outcome == "descent":
++            stopped = np.asarray(attempt["contact_point"]) - point
++            if not lowered or np.linalg.norm(stopped[:2]) > 2 * MOVE_TOLERANCE_M or stopped[2] > CONTACT_CLEARANCE_M:
++                return finish(False, detail)
++
++        if outcome == "empty" and not lowered:
++            # Lower the pads past the visible landmark while keeping the same approach.
++            opened = robot.set_gripper(arm, False)
++            if not opened["ok"] or robot.opening(arm) < 0.5:
++                return finish(False, "the gripper did not reopen after closing empty")
++            lowered = True
++            continue
++        if reoriented:
++            return finish(False, detail)
++
++        # Contact was lost under load or a lower closure also missed. Get a fresh
++        # view before changing the pinch direction because the target may have moved.
++        hover = _move_down(robot, arm, point + [0, 0, HOVER_CLEARANCE_M], closed=False, yaw=grasp_yaw)
++        tip = np.asarray(robot_io.arm_state(robot, arm)["measured"]["position"])
++        if tip[2] - point[2] < HOVER_ADJUSTMENT_M or robot.opening(arm) < 0.5:
++            return finish(False, f"{detail}; could not reach an open recovery hover: {hover['why']}")
++        recovery = _hover_measurement(robot, wrist, visual_target)
++        if not recovery["ok"]:
++            return finish(False, f"{detail}; could not reobserve at hover: {recovery['why']}")
++        updated = np.asarray(recovery["measured"]["point"])
++        if np.linalg.norm(updated - point) > HOVER_CLEARANCE_M or tip[2] - updated[2] < HOVER_ADJUSTMENT_M:
++            return finish(False, f"{detail}; the refreshed grasp point is outside recovery range")
++
++        new_yaw = _cross_body_yaw(robot, wrist, target, float(updated[2]))
++        angle_change = (new_yaw - grasp_yaw + np.pi / 2) % np.pi - np.pi / 2
++        if abs(angle_change) < np.deg2rad(15):
++            new_yaw = grasp_yaw + (np.pi / 2 if grasp_yaw <= 0 else -np.pi / 2)
++        aligned = _move_down(robot, arm, [*updated[:2], tip[2]], closed=False, yaw=new_yaw)
++        if not aligned["ok"]:
++            return finish(False, f"{detail}; the alternate grasp direction was blocked: {aligned['why']}")
++        fresh, point, grasp_yaw = recovery, updated, new_yaw
++        measured.update(hover_point=point.tolist(), ray_gap_m=fresh["measured"]["ray_gap_m"])
++        reoriented = True
++    else:
++        return finish(False, detail)
+ 
+     after = robot_io._point_at(robot, "cam_high", visual_target)
+     if not after["ok"]:

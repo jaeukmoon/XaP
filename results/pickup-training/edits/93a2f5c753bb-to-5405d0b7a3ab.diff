@@ -1,0 +1,94 @@
+--- a/skills/manipulate.py
++++ b/skills/manipulate.py
+@@ -1,4 +1,7 @@
+ """Pick up described objects using calibrated RGB and measured arm state."""
++import json
++import re
++
+ import numpy as np
+ 
+ import camera_calibration
+@@ -15,10 +18,47 @@
+ GRIPPER_STEPS = 15  # Measured close duration in the practice traces.
+ 
+ 
+-def _move_down(robot, arm, point, closed):
++def _move_down(robot, arm, point, closed, yaw=0.0):
+     wxyz = robot_io.POINTING["down"]
++    if yaw:
++        w, x, y, z = wxyz
++        c, s = np.cos(yaw / 2), np.sin(yaw / 2)
++        wxyz = [c*w - s*z, c*x - s*y, c*y + s*x, c*z + s*w]
+     wrist = np.asarray(point) - robot_io.GRASP_AHEAD_M * robot_io._forward(wxyz)
+     return robot.move_eef(arm, wrist.tolist(), quaternion_wxyz=wxyz, gripper_closed=closed)
++
++
++def _grasp_yaw(robot, wrist, target, height):
++    reply = robot.vlm(
++        f"Find {target} in this wrist RGB image. If its main body is clearly elongated "
++        "and both ends are visible, mark the two ends of its long centerline. "
++        'Return only {"axis_2d": [[x1,y1],[x2,y2]]}, with coordinates from 0 to 1000. '
++        'If the long axis is unclear, return {"axis_2d": null}.',
++        robot.png(wrist),
++    )
++    axis_json = re.search(r"\{[^{}]*\}", reply)
++    if axis_json is None:
++        return 0.0
++    try:
++        endpoints = np.asarray(json.loads(axis_json.group())["axis_2d"], dtype=float)
++    except (KeyError, TypeError, ValueError):
++        return 0.0
++    if endpoints.shape != (2, 2) or not np.all((0 <= endpoints) & (endpoints <= 1000)):
++        return 0.0
++
++    image_height, image_width = robot.images()[wrist].shape[:2]
++    pixels = endpoints * [image_width - 1, image_height - 1] / 1000
++    if np.linalg.norm(pixels[1] - pixels[0]) < 40:
++        return 0.0
++    ends = [camera_calibration._pixel_ray(robot, wrist, *pixel, plane_z=float(height))
++            for pixel in pixels]
++    if not all(end["ok"] for end in ends):
++        return 0.0
++    first, second = (np.asarray(end["measured"]["point_on_plane"]) for end in ends)
++    dx, dy = (second - first)[:2]
++    # The down pose closes along world X. Rotate to the nearest equivalent cross-body axis.
++    yaw = np.arctan2(dy, dx) % np.pi - np.pi / 2
++    return float(yaw) if abs(yaw) >= np.deg2rad(30) else 0.0
+ 
+ 
+ def _hover_measurement(robot, wrist, target):
+@@ -81,8 +121,14 @@
+             reason = "the new point is too far from the initial estimate or is above the gripper"
+             continue
+         measured.update(hover_point=point.tolist(), ray_gap_m=fresh["measured"]["ray_gap_m"])
++        yaw = 0.0
+         if clearance is not None:
+-            aligned = _move_down(robot, arm, [*point[:2], tip[2]], closed=False)
++            yaw = _grasp_yaw(robot, wrist, target, point[2])
++            alignment = [*point[:2], tip[2]]
++            aligned = _move_down(robot, arm, alignment, closed=False, yaw=yaw)
++            if yaw and not aligned["ok"]:
++                yaw = 0.0
++                aligned = _move_down(robot, arm, alignment, closed=False)
+             if not aligned["ok"]:
+                 reason = aligned["why"]
+                 continue
+@@ -93,7 +139,8 @@
+ 
+     if robot.remaining_steps <= GRIPPER_STEPS:
+         return finish(False, "too few steps to descend and lift; use a fresh episode")
+-    descent = _move_down(robot, arm, point, closed=False)
++    measured["grasp_yaw_deg"] = round(float(np.rad2deg(yaw)), 1)
++    descent = _move_down(robot, arm, point, closed=False, yaw=yaw)
+     tip = np.asarray(robot_io.arm_state(robot, arm)["measured"]["position"])
+     offset = tip - point
+     measured["contact_point"] = tip.tolist()
+@@ -110,7 +157,7 @@
+     if not grip["ok"] or measured["opening"] <= 0:
+         return finish(False, "the gripper closed empty or could not close; try a clearer view of the graspable part")
+     tip = np.asarray(robot_io.arm_state(robot, arm)["measured"]["position"])
+-    lift = _move_down(robot, arm, tip + [0, 0, lift_m + MOVE_TOLERANCE_M], closed=True)
++    lift = _move_down(robot, arm, tip + [0, 0, lift_m + MOVE_TOLERANCE_M], closed=True, yaw=yaw)
+     raised = np.asarray(robot_io.arm_state(robot, arm)["measured"]["position"]) - tip
+     measured.update(gripper_rise_m=round(float(raised[2]), 4), opening=robot.opening(arm))
+     if not lift["ok"]:

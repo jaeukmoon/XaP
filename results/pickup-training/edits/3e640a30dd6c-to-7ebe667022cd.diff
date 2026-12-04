@@ -1,0 +1,180 @@
+--- a/skills/manipulate.py
++++ b/skills/manipulate.py
+@@ -70,19 +70,19 @@
+     result = camera_calibration._triangulate(
+         robot, "cam_high", u, v, wrist, near["measured"]["u"], near["measured"]["v"])
+     result["measured"]["head_pixel"] = [u, v]
++    result["measured"]["wrist_pixel"] = [near["measured"]["u"], near["measured"]["v"]]
+     return result
+ 
+ 
+ def _clear_approach(colors):
+-    """Check for a continuous RGB surface up to the outside of a candidate edge."""
++    """Check the local approach to an edge for a continuous RGB surface."""
+     if len(colors) < 4:
+         return False
+     near_edge = np.median(colors[-3:], axis=0)
+     return np.mean(np.linalg.norm(colors - near_edge, axis=1) <= 50) >= 0.8
+ 
+ 
+-def _alternate_contact(robot, wrist, point, yaw):
+-    """Find a nearby RGB strip bounded by two opposed, persistent edges."""
++def _scan_contact(rgb, camera, point, anchor_color, previous_point, yaw, turn):
+     spacing = MOVE_TOLERANCE_M / 2
+     along = np.array([np.cos(yaw), np.sin(yaw), 0.0])
+     across = np.array([-along[1], along[0], 0.0])
+@@ -90,27 +90,29 @@
+     bands = spacing * np.arange(-12, 13)
+     samples = point + lateral[None, :, None] * along + bands[:, None, None] * across
+ 
+-    origin, axes, focal = camera_calibration._camera(robot, wrist)
++    origin, axes, focal = camera
+     camera_points = (samples - origin) @ axes
+-    depth = -camera_points[:, :, 2]
+-    if np.any(depth <= 0):
+-        return None
+-    u = np.rint(320 + focal * camera_points[:, :, 0] / depth).astype(int)
+-    v = np.rint(240 - focal * camera_points[:, :, 1] / depth).astype(int)
+-    rgb = robot.images()[wrist]
++    front = -camera_points[:, :, 2]
++    distance = np.where(front > 0, front, 1.0)
++    u = np.rint(320 + focal * camera_points[:, :, 0] / distance).astype(int)
++    v = np.rint(240 - focal * camera_points[:, :, 1] / distance).astype(int)
+     height, width = rgb.shape[:2]
+-    if np.any((u < 0) | (u >= width) | (v < 0) | (v >= height)):
+-        return None
+-
+-    rgb = rgb[v, u, :3].astype(float)
+-    gradients = rgb[:, 4:] - rgb[:, :-4]
+-    edge_positions = lateral[2:-2]
++    visible = (front > 0) & (0 <= u) & (u < width) & (0 <= v) & (v < height)
++    samples_rgb = rgb[v.clip(0, height - 1), u.clip(0, width - 1), :3].astype(float)
++
+     best = None
+     best_score = 0.0
+     for row in range(2, len(bands) - 2):
+-        # Nearby parallel scans must see the same edge, reducing isolated texture peaks.
+-        colors = np.median(rgb[row - 2:row + 3], axis=0)
+-        edges = np.median(gradients[row - 2:row + 3], axis=0)
++        # Use the common visible portion of five scans so cropping cannot create an edge.
++        rows = slice(row - 2, row + 3)
++        columns = np.flatnonzero(visible[rows].all(axis=0))
++        if len(columns) < 12:
++            continue
++        start, end = columns[0], columns[-1] + 1
++        strips = samples_rgb[rows, start:end]
++        colors = np.median(strips, axis=0)
++        edges = np.median(strips[:, 4:] - strips[:, :-4], axis=0)
++        edge_positions = lateral[start + 2:end - 2]
+         strength = np.linalg.norm(edges, axis=1)
+         peaks = np.flatnonzero(
+             (strength[1:-1] >= 45)
+@@ -124,24 +126,50 @@
+                     continue
+                 center = (edge_positions[left] + edge_positions[right]) / 2
+                 distance = np.hypot(center, bands[row])
+-                if not 2 * MOVE_TOLERANCE_M <= distance <= 0.04:
++                candidate = point + center * along + bands[row] * across
++                shift = np.linalg.norm(candidate[:2] - previous_point[:2])
++                if distance > 0.04 or shift > 0.04 or (not turn and shift < 2 * MOVE_TOLERANCE_M):
+                     continue
+                 opposition = -float(edges[left] @ edges[right]) / (strength[left] * strength[right])
+                 if opposition < 0.7:
+                     continue
+-                left_clear = _clear_approach(colors[:left])
+-                right_clear = _clear_approach(colors[right + 5:][::-1])
++                # Check the immediate finger approaches, leaving the rest of the scene out of the score.
++                left_clear = _clear_approach(colors[max(0, left - 7):left + 1])
++                right_clear = _clear_approach(colors[right + 4:right + 12][::-1])
+                 clear_on_both_sides = left_clear and right_clear
+-                # A slim rim can admit one finger from outside and the other from its recess.
+                 rim_approach = span <= CONTACT_CLEARANCE_M and (left_clear or right_clear)
+                 if not (clear_on_both_sides or rim_approach):
+                     continue
+-                score = min(strength[left], strength[right]) * opposition / (1 + distance / 0.03 + span / 0.075)
++                interior = np.median(colors[left + 3:right + 2], axis=0)
++                color_error = np.linalg.norm(interior - anchor_color)
++                penalty = 1 + distance / HOVER_ADJUSTMENT_M + color_error / 65 + 0.2 * abs(turn)
++                score = min(strength[left], strength[right]) * opposition / penalty
+                 if clear_on_both_sides:
+                     score *= 1.4
+                 if score > best_score:
+                     best_score = score
+-                    best = point + center * along + bands[row] * across, float(span)
++                    best = candidate, float(span), yaw
++    return best_score, best
++
++
++def _alternate_contact(robot, wrist, pixel, height, previous_point, yaw):
++    """Find a reachable nearby RGB pinch with a changed center or closing axis."""
++    u, v = pixel
++    ray = camera_calibration._pixel_ray(robot, wrist, u, v, plane_z=float(height))
++    if not ray["ok"]:
++        return None
++    point = np.asarray(ray["measured"]["point_on_plane"])
++    rgb = robot.images()[wrist]
++    target_color = rgb[int(v), int(u), :3].astype(float)
++    camera = camera_calibration._camera(robot, wrist)
++    best_score, best = 0.0, None
++    for turn in (0.0, np.pi / 4, -np.pi / 4, np.pi / 2):
++        candidate_yaw = yaw + turn
++        if turn:
++            candidate_yaw = (candidate_yaw + np.pi / 2) % np.pi - np.pi / 2
++        score, candidate = _scan_contact(rgb, camera, point, target_color, previous_point, candidate_yaw, turn)
++        if score > best_score:
++            best_score, best = score, candidate
+     return best
+ 
+ 
+@@ -257,24 +285,23 @@
+         if robot.opening(arm) < 0.5:
+             return finish(False, reason)
+         retry = _hover_measurement(robot, wrist, visual_target)
+-        if not retry["ok"]:
+-            return finish(False, reason)
+-        observed = np.asarray(retry["measured"]["point"])
++        pixels = retry["measured"]
++        if "wrist_pixel" not in pixels or "head_pixel" not in pixels:
++            return finish(False, reason)
+         tip = np.asarray(robot_io.arm_state(robot, arm)["measured"]["position"])
+-        if np.linalg.norm(observed - point) > HOVER_ADJUSTMENT_M or tip[2] - observed[2] < HOVER_ADJUSTMENT_M:
+-            return finish(False, reason)
+-
+-        alternate = _alternate_contact(robot, wrist, observed, grasp_yaw)
+-        if alternate is None:
+-            return finish(False, reason)
+-        adjusted, span = alternate
+-        if np.linalg.norm(adjusted[:2] - point[:2]) < 2 * MOVE_TOLERANCE_M:
+-            return finish(False, reason)
++        contact_height = measured["contact_point"][2]
++        height = pixels["point"][2] if retry["ok"] else contact_height
++        minimum_height = contact_height - CONTACT_CLEARANCE_M
+         if stopped_height is not None:
+-            adjusted[2] = max(adjusted[2], stopped_height - MOVE_TOLERANCE_M)
+-        if robot.remaining_steps <= 2 * GRIPPER_STEPS:
+-            return finish(False, reason)
+-        aligned = _move_down(robot, arm, [*adjusted[:2], tip[2]], closed=False, yaw=grasp_yaw)
++            minimum_height = stopped_height - MOVE_TOLERANCE_M
++        height = np.clip(height, minimum_height, contact_height + MOVE_TOLERANCE_M)
++        if tip[2] - height < HOVER_ADJUSTMENT_M:
++            return finish(False, reason)
++        alternate = _alternate_contact(robot, wrist, pixels["wrist_pixel"], height, point, grasp_yaw)
++        if alternate is None or robot.remaining_steps <= 2 * GRIPPER_STEPS:
++            return finish(False, reason)
++        adjusted, span, new_yaw = alternate
++        aligned = _move_down(robot, arm, [*adjusted[:2], tip[2]], closed=False, yaw=new_yaw)
+         if not aligned["ok"]:
+             return finish(False, reason)
+         measured.pop("opening", None)
+@@ -282,8 +309,10 @@
+         measured.update(
+             correction_offset_m=(adjusted - point).round(4).tolist(),
+             correction_span_m=round(span, 4),
++            grasp_yaw_deg=round(float(np.rad2deg(new_yaw)), 1),
+         )
+-        point, reference_point, fresh = adjusted, observed, retry
++        grasp_yaw = new_yaw
++        point, reference_point, fresh = adjusted, adjusted, retry
+ 
+     after = robot_io._point_at(robot, "cam_high", visual_target)
+     if not after["ok"]:

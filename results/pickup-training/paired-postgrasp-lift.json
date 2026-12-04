@@ -1,0 +1,50 @@
+[
+  {
+    "mode": "hold",
+    "source_episode": "bfb3d0dbf3f148379db0e4a0bd6413d2",
+    "episode": "587e4f8b475a4dd2b1d8fa4fe0c82a30",
+    "prefix_steps": 148,
+    "end_step": 200,
+    "success": false,
+    "score": 0.0,
+    "actual_extra_wrist_cm": -0.03,
+    "opening_before": 0.35258620977401733,
+    "opening_after": 0.3466325104236603
+  },
+  {
+    "mode": "lift",
+    "source_episode": "bfb3d0dbf3f148379db0e4a0bd6413d2",
+    "episode": "66107ec7ae8a4f07a70229cee8488c00",
+    "prefix_steps": 148,
+    "end_step": 154,
+    "success": true,
+    "score": 1.0,
+    "actual_extra_wrist_cm": 4.748,
+    "opening_before": 0.35258620977401733,
+    "opening_after": 0.3419213891029358
+  },
+  {
+    "mode": "lift",
+    "source_episode": "2bb53033706940bb8ce4e4d90fe87f19",
+    "episode": "bd80f244a8fd423eb1fa7d294966c21a",
+    "prefix_steps": 104,
+    "end_step": 105,
+    "success": true,
+    "score": 1.0,
+    "actual_extra_wrist_cm": 1.044,
+    "opening_before": 0.32685303688049316,
+    "opening_after": 0.3288109302520752
+  },
+  {
+    "mode": "hold",
+    "source_episode": "2bb53033706940bb8ce4e4d90fe87f19",
+    "episode": "788c2fd742464d54a81c685748e85e73",
+    "prefix_steps": 104,
+    "end_step": 200,
+    "success": false,
+    "score": 0.0,
+    "actual_extra_wrist_cm": -0.03,
+    "opening_before": 0.32685303688049316,
+    "opening_after": 0.32812803983688354
+  }
+]

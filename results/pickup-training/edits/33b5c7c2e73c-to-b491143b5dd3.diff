@@ -1,0 +1,292 @@
+--- a/harness/LESSONS.md
++++ b/harness/LESSONS.md
+@@ -1,4 +1,5 @@
+ ## CHANGES
+ 
+-- Added one described-object pickup call that handles hover, fresh head and active wrist localisation, descent, closure and vertical lift.
+-- Practice showed that closing at hover left the gripper empty, and some initial sightings shifted between views. Descend only after matching fresh RGB observations and check for a held object and visual motion before reporting completion.
++- Use the measured hover pose even after a partial move. Match a solid grasp landmark in fresh head and active-wrist RGB, then centre contact on the wrist ray at the triangulated height.
++- Try a higher hover if the landmark or alignment is unreliable. An empty or lost grasp can use a fresh crosswise approach within the remaining steps.
++- Qwen named the intended targets. Direct calls also failed on a partial hover and an unconfirmed lift. Use one pickup call and end with its reason if recovery fails.
+--- a/harness/ROUTER_EXAMPLE.md
++++ b/harness/ROUTER_EXAMPLE.md
+@@ -9,3 +9,5 @@
+     stop(picked["why"])
+ print(picked["why"])
+ ```
++
++On the next turn, call done only if pickup was confirmed. If it failed, call give_up with the reported reason.
+--- a/skills/manipulate.py
++++ b/skills/manipulate.py
+@@ -6,123 +6,173 @@
+ import robot_io
+ 
+ 
+-# The practice traces show a useful view at 0.10 m and a blocked descent within 0.02 m.
+-# Use the existing two-view gap limit to change the hover height if the first view fails.
+ HOVER_CLEARANCE_M = 0.10
+ HOVER_ADJUSTMENT_M = 0.03
+ CONTACT_CLEARANCE_M = 0.02
+-MOVE_TOLERANCE_M = 0.005  # Public move_eef position tolerance.
+-GRIPPER_STEPS = 15  # Measured close duration in the practice traces.
++MOVE_TOLERANCE_M = 0.005  # Public move_eef tolerances.
++MOVE_TOLERANCE_RAD = 0.05
++GRIPPER_STEPS = 15  # Public set_gripper duration.
++PICKUP_RESERVE_STEPS = 2 * GRIPPER_STEPS  # Reserve time to close and lift.
++# Rotate the downward grasp a quarter turn about the world vertical for a regrasp.
++CROSSWISE_DOWN = (np.sqrt(0.5) * np.array([0, -1, 0, 1])).tolist()
+ 
+ 
+-def _move_down(robot, arm, point, closed):
+-    wxyz = robot_io.POINTING["down"]
+-    wrist = np.asarray(point) - robot_io.GRASP_AHEAD_M * robot_io._forward(wxyz)
+-    return robot.move_eef(arm, wrist.tolist(), quaternion_wxyz=wxyz, gripper_closed=closed)
++def _tip(robot, arm):
++    return np.asarray(robot_io.arm_state(robot, arm)["measured"]["position"])
+ 
+ 
+-def _hover_measurement(robot, wrist, target):
+-    head = robot_io._point_at(robot, "cam_high", target)
+-    near = robot_io._point_at(robot, wrist, target)
+-    if not head["ok"] or not near["ok"]:
+-        return {"ok": False, "measured": {}, "why": "; ".join(
+-            view["why"] for view in (head, near) if not view["ok"])}
++def _move_tip(robot, arm, point, wxyz, closed, reserve=0):
++    wrist = np.asarray(point) - robot_io.GRASP_AHEAD_M * robot_io._forward(wxyz)
++    return robot.move_eef(arm, wrist.tolist(), quaternion_wxyz=wxyz, gripper_closed=closed,
++                          max_steps=max(0, robot.remaining_steps - max(1, reserve)))
++
++
++def _hover_measurement(robot, wrist, landmark):
++    head = robot_io._point_at(robot, "cam_high", landmark)
++    near = robot_io._point_at(robot, wrist, landmark)
++    for view in (head, near):
++        if not view["ok"]:
++            return view
+     u, v = head["measured"]["u"], head["measured"]["v"]
+-    result = camera_calibration._triangulate(
+-        robot, "cam_high", u, v, wrist, near["measured"]["u"], near["measured"]["v"])
+-    result["measured"]["head_pixel"] = [u, v]
+-    return result
++    wrist_u, wrist_v = near["measured"]["u"], near["measured"]["v"]
++    stereo = camera_calibration._triangulate(robot, "cam_high", u, v, wrist, wrist_u, wrist_v)
++    if not stereo["ok"]:
++        return stereo
++    gap = stereo["measured"]["ray_gap_m"]
++    if gap > CONTACT_CLEARANCE_M:
++        return {"ok": False, "measured": {"ray_gap_m": gap},
++                "why": "the head and wrist disagree on the grasp landmark"}
++
++    # Use the two views for height and keep the contact centred on the close-up wrist pixel.
++    height = stereo["measured"]["point"][2]
++    contact = camera_calibration._pixel_ray(robot, wrist, wrist_u, wrist_v, plane_z=height)
++    if not contact["ok"]:
++        return contact
++    return {"ok": True, "measured": {"point": contact["measured"]["point_on_plane"],
++                                     "ray_gap_m": gap, "head_pixel": [u, v]},
++            "why": "fresh head and wrist observations of the grasp landmark"}
++
++
++def _target_followed(robot, landmark, before, point, raised):
++    after = robot_io._point_at(robot, "cam_high", landmark)
++    if not after["ok"]:
++        return False
++    start = camera_calibration._world_to_pixel(robot, "cam_high", *point)
++    end = camera_calibration._world_to_pixel(robot, "cam_high", *(point + raised))
++    if not (start["ok"] and end["ok"]):
++        return False
++    shift = np.array([end["measured"][axis] - start["measured"][axis] for axis in ("u", "v")])
++    observed = np.array([after["measured"]["u"], after["measured"]["v"]]) - before
++    return np.linalg.norm(observed - shift) < np.linalg.norm(shift) / 2
+ 
+ 
+ def pick_up(robot, target, lift_m=0.10):
+-    """Pick up a described object and lift it straight up by lift_m metres; pass the object description from the instruction."""
++    """Pick up the object described in the instruction and lift it vertically by lift_m metres."""
+     if not isinstance(target, str) or not target.strip() or not camera_calibration._finite(lift_m) or lift_m <= 0:
+         return {"ok": False, "measured": {}, "why": "describe the object and give a positive lift distance in metres"}
+-    if robot.remaining_steps <= GRIPPER_STEPS:
+-        return {"ok": False, "measured": {}, "why": "too few steps for pickup; use a fresh episode"}
+-    views = robot.images()
+-    if robot.vlm is None or not all(camera in views for camera in camera_calibration.CAMERAS):
++    if robot.remaining_steps <= PICKUP_RESERVE_STEPS:
++        return {"ok": False, "measured": {}, "why": "too few steps for pickup. Use a fresh episode"}
++    if robot.vlm is None or not all(camera in robot.images() for camera in camera_calibration.CAMERAS):
+         return {"ok": False, "measured": {}, "why": "enable vision with head and both wrist RGB views for arm selection"}
+ 
+-    initial = measure.locate(robot, target.strip())
++    target = target.strip()
++    initial = measure.locate(robot, target)
+     if not initial["ok"]:
+         return initial
+     coarse = np.asarray(initial["measured"]["point"])
+     arm = initial["measured"]["nearest_arm"]
+     wrist = f"cam_{arm}_wrist"
+-    measured = {"arm": arm, "initial_point": coarse.tolist()}
++    measured = {"arm": arm, "initial_point": coarse.tolist(), "attempts": []}
++    wxyz = robot_io.POINTING["down"]
++    landmark = (f"the middle of a narrow solid part of {target} with room for fingers on opposite sides. "
++                "Use the shaft if it has a handle, or the solid body between the wheels if wheeled. "
++                "Avoid holes, thin tips, and wide flat ends")
++    retry_point = None
++    why = "the grasp landmark was not visible"
+ 
+-    def finish(ok, why):
+-        return {"ok": ok, "measured": measured, "why": why}
++    def finish(ok, reason):
++        attempt["why"] = reason
++        return {"ok": ok, "measured": measured, "why": reason}
+ 
+-    landmark = f"a solid grasp point near the center of {target}, avoiding holes and thin edges"
+-    for clearance, visual_target in ((HOVER_CLEARANCE_M, landmark),
+-                                     (HOVER_CLEARANCE_M - HOVER_ADJUSTMENT_M, target)):
+-        if robot.remaining_steps <= GRIPPER_STEPS:
+-            return finish(False, "too few steps after localisation; use a fresh episode")
+-        hover = _move_down(robot, arm, coarse + [0, 0, clearance], closed=False)
+-        if not hover["ok"]:
+-            reason = hover["why"]
++    for clearance in (HOVER_CLEARANCE_M, HOVER_CLEARANCE_M + HOVER_ADJUSTMENT_M):
++        if measured["attempts"]:
++            measured["attempts"][-1]["why"] = why
++        attempt = {}
++        measured["attempts"].append(attempt)
++        if robot.remaining_steps <= PICKUP_RESERVE_STEPS:
++            return finish(False, "too few steps remain for a pickup approach. Use a fresh episode")
++        if retry_point is not None:
++            # Raise vertically before opening or turning near the work surface.
++            position = _tip(robot, arm)
++            retreat = _move_tip(robot, arm, [*position[:2], max(position[2], retry_point[2] + clearance)],
++                                wxyz, None, reserve=PICKUP_RESERVE_STEPS)
++            if not retreat["ok"]:
++                return finish(False, f"could not retreat above the last contact. {retreat['why']}")
++            coarse = retry_point
++            wxyz = CROSSWISE_DOWN
++
++        # A stalled hover can still give useful RGB at its measured pose.
++        hover = _move_tip(robot, arm, coarse + [0, 0, clearance], wxyz, False, reserve=PICKUP_RESERVE_STEPS)
++        tip = _tip(robot, arm)
++        attempt.update(hover_pose=tip.tolist(), hover_move_ok=hover["ok"])
++        fresh = _hover_measurement(robot, wrist, landmark)
++        if not fresh["ok"]:
++            attempt.update(fresh["measured"])
++            why = f"no reliable hover observation. {fresh['why']}"
+             continue
++        point = np.asarray(fresh["measured"]["point"])
++        attempt.update(hover_point=point.round(4).tolist(), ray_gap_m=fresh["measured"]["ray_gap_m"])
++        if np.linalg.norm(point - coarse) > HOVER_CLEARANCE_M or tip[2] - point[2] < CONTACT_CLEARANCE_M:
++            why = "the landmark shifted too far or there is too little clearance at the measured hover"
++            continue
++
+         if robot.opening(arm) < 0.5:
++            if robot.remaining_steps <= PICKUP_RESERVE_STEPS + GRIPPER_STEPS:
++                return finish(False, "too few steps to open the gripper and complete pickup")
+             opened = robot.set_gripper(arm, False)
+             if not opened["ok"] or robot.opening(arm) < 0.5:
+-                return finish(False, "the gripper did not open at hover; clear it before trying again")
+-        fresh = _hover_measurement(robot, wrist, visual_target)
+-        if not fresh["ok"]:
+-            reason = fresh["why"]
++                return finish(False, "the gripper did not open at hover. Clear it before trying again")
++
++        aligned = _move_tip(robot, arm, [*point[:2], tip[2]], wxyz, False, reserve=PICKUP_RESERVE_STEPS)
++        tip = _tip(robot, arm)
++        angle_ok = aligned["ok"] or aligned["measured"].get("angle_rad", float("inf")) <= MOVE_TOLERANCE_RAD
++        if (not angle_ok or np.linalg.norm(tip[:2] - point[:2]) > 2 * MOVE_TOLERANCE_M
++                or tip[2] - point[2] < CONTACT_CLEARANCE_M):
++            why = "the gripper could not align above the observed grasp point"
+             continue
+-        point = np.asarray(fresh["measured"]["point"])
+-        tip = np.asarray(robot_io.arm_state(robot, arm)["measured"]["position"])
+-        if np.linalg.norm(point - coarse) > HOVER_CLEARANCE_M or point[2] >= tip[2]:
+-            reason = "the new point is too far from the initial estimate or is above the gripper"
++        if robot.remaining_steps <= PICKUP_RESERVE_STEPS:
++            return finish(False, "too few steps to descend, close and lift")
++
++        descent = _move_tip(robot, arm, point, wxyz, False, reserve=PICKUP_RESERVE_STEPS)
++        tip = _tip(robot, arm)
++        offset = tip - point
++        attempt["contact_point"] = tip.tolist()
++        retry_point = point
++        if not descent["ok"] and not (
++            descent["measured"].get("angle_rad", float("inf")) <= MOVE_TOLERANCE_RAD
++            and np.linalg.norm(offset[:2]) <= 2 * MOVE_TOLERANCE_M
++            and 0 <= offset[2] <= CONTACT_CLEARANCE_M
++        ):
++            why = "the descent stopped outside grasp range"
+             continue
+-        measured.update(hover_point=point.tolist(), ray_gap_m=fresh["measured"]["ray_gap_m"])
+-        aligned = _move_down(robot, arm, [*point[:2], tip[2]], closed=False)
+-        if not aligned["ok"]:
+-            reason = aligned["why"]
++
++        grip = robot.set_gripper(arm, True)
++        attempt["opening"] = robot.opening(arm)
++        if not grip["ok"] or attempt["opening"] <= 0:
++            why = "the gripper closed empty or could not close"
+             continue
+-        break
+-    else:
+-        return finish(False, f"no reliable observation at hover: {reason}. Check that the target is visible and reachable before retrying.")
+ 
+-    if robot.remaining_steps <= GRIPPER_STEPS:
+-        return finish(False, "too few steps to descend and lift; use a fresh episode")
+-    descent = _move_down(robot, arm, point, closed=False)
+-    tip = np.asarray(robot_io.arm_state(robot, arm)["measured"]["position"])
+-    offset = tip - point
+-    measured["contact_point"] = tip.tolist()
+-    if not descent["ok"] and not (
+-        np.linalg.norm(offset[:2]) <= 2 * MOVE_TOLERANCE_M
+-        and 0 <= offset[2] <= CONTACT_CLEARANCE_M
+-    ):
+-        return finish(False, f"descent stopped outside grasp range: {descent['why']}")
+-    if robot.remaining_steps <= GRIPPER_STEPS:
+-        return finish(False, "too few steps to close and lift; use a fresh episode")
++        tip = _tip(robot, arm)
++        lift = _move_tip(robot, arm, tip + [0, 0, lift_m + MOVE_TOLERANCE_M], wxyz, True)
++        raised = _tip(robot, arm) - tip
++        attempt.update(gripper_rise_m=round(float(raised[2]), 4), opening=robot.opening(arm))
++        if attempt["opening"] <= 0:
++            why = "the gripper lost the object during lift"
++            continue
++        if not lift["ok"]:
++            return finish(False, f"the vertical lift was blocked. {lift['why']}")
++        if not _target_followed(robot, landmark, fresh["measured"]["head_pixel"], point, raised):
++            return finish(False, "the gripper rose but target motion was unconfirmed. Inspect the hold")
++        return finish(True, "the gripper lifted while holding and the target followed in the head view")
+ 
+-    grip = robot.set_gripper(arm, True)
+-    measured["opening"] = robot.opening(arm)
+-    if not grip["ok"] or measured["opening"] <= 0:
+-        return finish(False, "the gripper closed empty or could not close; try a clearer view of the graspable part")
+-    tip = np.asarray(robot_io.arm_state(robot, arm)["measured"]["position"])
+-    lift = _move_down(robot, arm, tip + [0, 0, lift_m + MOVE_TOLERANCE_M], closed=True)
+-    raised = np.asarray(robot_io.arm_state(robot, arm)["measured"]["position"]) - tip
+-    measured.update(gripper_rise_m=round(float(raised[2]), 4), opening=robot.opening(arm))
+-    if not lift["ok"]:
+-        return finish(False, f"the vertical lift was blocked: {lift['why']}")
+-    if measured["opening"] <= 0:
+-        return finish(False, "the gripper lost the object during the lift; reobserve it before retrying")
+-
+-    after = robot_io._point_at(robot, "cam_high", visual_target)
+-    if not after["ok"]:
+-        return finish(False, "lift motion completed but the head view could not confirm the target moved; inspect before retrying")
+-    before_pixel = np.asarray(fresh["measured"]["head_pixel"])
+-    after_pixel = np.array([after["measured"]["u"], after["measured"]["v"]])
+-    start = camera_calibration._world_to_pixel(robot, "cam_high", *point)
+-    end = camera_calibration._world_to_pixel(robot, "cam_high", *(point + raised))
+-    if start["ok"] and end["ok"]:
+-        shift = np.array([end["measured"][axis] - start["measured"][axis] for axis in ("u", "v")])
+-        observed = after_pixel - before_pixel
+-        if np.linalg.norm(observed - shift) < np.linalg.norm(shift) / 2:
+-            return finish(True, "the gripper lifted while holding and the target followed in the head view")
+-    return finish(False, "lift motion completed but the head view did not confirm target movement; inspect before retrying")
++    return finish(False, f"{why}. Change the view or approach before trying again")
+--- a/tasks/general_pickup/router.json
++++ b/tasks/general_pickup/router.json
+@@ -1,5 +1,5 @@
+ {
+-  "note": "Call manipulate.pick_up once with the target object phrase from the instruction and the lift distance in metres. Stop with its reason if it fails. End the task only after the result confirms pickup.",
++  "note": "Call manipulate.pick_up once with the target phrase and the lift in metres. The skill handles recovery. Stop with the reason if it fails. On the next turn, call give_up after failure or done after confirmed pickup.",
+   "tools": {
+     "manipulate.pick_up": {"skill": "manipulate.pick_up"}
+   }

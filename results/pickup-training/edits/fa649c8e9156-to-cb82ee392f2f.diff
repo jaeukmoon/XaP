@@ -1,0 +1,29 @@
+--- a/skills/manipulate.py
++++ b/skills/manipulate.py
+@@ -450,6 +450,17 @@
+         return "blocked", f"the vertical lift was blocked: {lift['why']}"
+     if measured["opening"] <= 0:
+         return "slip", "the gripper lost contact during the lift"
++
++    # Give the load time to settle at lift height before checking the head view.
++    if robot.remaining_steps > GRIPPER_STEPS:
++        measured["opening_at_lift"] = measured["opening"]
++        hold = robot.set_gripper(arm, True)
++        raised = np.asarray(robot_io.arm_state(robot, arm)["measured"]["position"]) - tip
++        measured.update(gripper_rise_m=round(float(raised[2]), 4), opening=robot.opening(arm))
++        if measured["opening"] <= 0:
++            return "slip", "the gripper lost contact while holding at lift height"
++        if not hold["ok"]:
++            return "blocked", f"could not maintain the closed gripper at lift height: {hold['why']}"
+     return None, raised
+ 
+ 
+@@ -547,7 +558,7 @@
+         outcome, detail = _grasp_and_lift(robot, arm, grasp_point, grasp_yaw, lift_m, attempt)
+         attempts.append({**attempt, "outcome": outcome or "held"})
+         tried.append((grasp_point, grasp_yaw))
+-        for key in ("opening_at_close", "opening", "gripper_rise_m"):
++        for key in ("opening_at_close", "opening_at_lift", "opening", "gripper_rise_m"):
+             measured.pop(key, None)
+         measured.update(attempt)
+         if outcome is None:

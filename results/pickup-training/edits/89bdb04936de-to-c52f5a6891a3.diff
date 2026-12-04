@@ -1,0 +1,75 @@
+--- a/skills/manipulate.py
++++ b/skills/manipulate.py
+@@ -462,9 +462,9 @@
+         rays = grid[row, col] - origin
+         points = grid[row, col] + dz[:, None] * rays / rays[:, 2:3]
+         valid &= np.linalg.norm(points - point, axis=1) <= HOVER_CLEARANCE_M
+-        for last_point, last_yaw in tried:
++        for last_point, last_yaw, last_outcome in tried:
+             angle = abs((yaw - last_yaw + np.pi / 2) % np.pi - np.pi / 2)
+-            if angle < np.deg2rad(30):
++            if last_outcome == "empty" or angle < np.deg2rad(30):
+                 valid &= np.linalg.norm(points[:, :2] - last_point[:2], axis=1) > 3 * MOVE_TOLERANCE_M
+         width = (left + right).mean(axis=1)
+         # Prefer a narrow, symmetric section. Use proximity as a weaker cue
+@@ -565,6 +565,8 @@
+         if np.linalg.norm(point - coarse) > HOVER_CLEARANCE_M or point[2] >= tip[2]:
+             reason = "the new point is too far from the initial estimate or is above the gripper"
+             continue
++        # Keep the measured pose that registered the target before pinch alignment.
++        view_position, view_orientation = (np.array(value, copy=True) for value in robot.pose(arm))
+         measured.update(hover_point=point.tolist(), ray_gap_m=fresh["measured"]["ray_gap_m"])
+         if clearance is not None:
+             align_point = [*point[:2], tip[2]]
+@@ -587,6 +589,7 @@
+     attempts = measured["grasp_attempts"] = []
+     tried = []
+     refocused = False
++    view_restored = False
+     for trial in range(3):
+         if robot.remaining_steps <= GRIPPER_STEPS:
+             return finish(False, "too few steps to descend and lift")
+@@ -616,7 +619,7 @@
+         grasp_point = center - [0, 0, PINCH_SEATING_M]
+         if tip[2] - center[2] < HOVER_ADJUSTMENT_M:
+             return finish(False, "the wrist is too close to the target to align both pads")
+-        if abs(turn) > 1e-6 or np.linalg.norm(tip[:2] - center[:2]) > MOVE_TOLERANCE_M:
++        if view_restored or abs(turn) > 1e-6 or np.linalg.norm(tip[:2] - center[:2]) > MOVE_TOLERANCE_M:
+             aligned = _move_down(robot, arm, [*center[:2], tip[2]], closed=False, yaw=grasp_yaw + turn)
+             if not aligned["ok"]:
+                 return finish(False, f"could not align the pads above the grasp: {aligned['why']}")
+@@ -625,7 +628,8 @@
+         attempt = {"grasp_yaw_deg": round(float(np.rad2deg(grasp_yaw)), 1)}
+         outcome, detail = _grasp_and_lift(robot, arm, grasp_point, grasp_yaw, lift_m, attempt)
+         attempts.append({**attempt, "outcome": outcome or "held"})
+-        tried.append((grasp_point, grasp_yaw))
++        last_point = np.asarray(attempt["contact_point"]) if outcome == "empty" else grasp_point
++        tried.append((last_point, grasp_yaw, outcome))
+         for key in ("opening_at_close", "opening", "gripper_rise_m"):
+             measured.pop(key, None)
+         measured.update(attempt)
+@@ -635,14 +639,22 @@
+         if outcome == "blocked" or trial == 2 or robot.remaining_steps <= 2 * GRIPPER_STEPS:
+             return finish(False, detail)
+ 
+-        # Both an empty closure and a slip can move the target. Retract above the
+-        # measured pads before selecting a different cross-section from a fresh view.
++        # Retract above the measured pads before selecting a different cross-section.
+         tip = np.asarray(robot_io.arm_state(robot, arm)["measured"]["position"])
+         hover_height = max(tip[2], point[2] + HOVER_CLEARANCE_M)
+         hover = _move_down(robot, arm, [*tip[:2], hover_height], closed=False, yaw=grasp_yaw)
+         tip = np.asarray(robot_io.arm_state(robot, arm)["measured"]["position"])
+         if tip[2] - point[2] < HOVER_ADJUSTMENT_M or robot.opening(arm) < 0.5:
+             return finish(False, f"{detail}; could not reach an open recovery hover: {hover['why']}")
++        view_restored = outcome == "empty"
++        if view_restored:
++            # A miss can put the target outside the view above the closing point.
++            # Restore a viewpoint that saw it and register again in the new RGB.
++            restored = robot.move_eef(arm, view_position.tolist(), quaternion_wxyz=view_orientation.tolist(),
++                                      gripper_closed=False)
++            if not restored["ok"]:
++                return finish(False, f"{detail}; could not restore the observation pose: {restored['why']}")
++            tip = np.asarray(robot_io.arm_state(robot, arm)["measured"]["position"])
+         recovery = _hover_measurement(robot, wrist, visual_target)
+         if not recovery["ok"]:
+             return finish(False, f"{detail}; could not reobserve at hover: {recovery['why']}")

@@ -1,0 +1,73 @@
+--- a/skills/manipulate.py
++++ b/skills/manipulate.py
+@@ -306,21 +306,25 @@
+     return pixels[landmark].astype(float).tolist(), best_uv[landmark].tolist()
+ 
+ 
+-def _hover_match(robot, wrist, head_rgb, wrist_rgb, seed):
++def _hover_match(robot, wrist, head_rgb, wrist_rgb, seed, prefer_seed=False):
+     """Register a textured patch or a material boundary from a head-view seed."""
+     patch = _hover_patch(_hover_colors(head_rgb), *seed)
+     match = None
+     if patch is not None:
++        if prefer_seed:
++            patch = (*patch[:-1], np.asarray(seed))
+         match = _hover_registered_point(robot, wrist, patch, _hover_colors(wrist_rgb))
+     if match is None:
+         material_patch = _hover_material_patch(_hover_chroma(head_rgb), *seed)
+         if material_patch is not None:
+             patch, material = material_patch
++            if prefer_seed:
++                patch = (*patch[:-1], np.asarray(seed))
+             match = _hover_registered_point(robot, wrist, patch, _hover_chroma(wrist_rgb), material)
+     return match
+ 
+ 
+-def _hover_measurement(robot, wrist, target):
++def _hover_measurement(robot, wrist, target, prefer_seed=False):
+     head_camera = "cam_high"
+     images = robot.images()
+     if wrist not in camera_calibration.CAMERAS[1:] or any(
+@@ -334,13 +338,13 @@
+     match = None
+     if head["ok"]:
+         seed = [head["measured"]["u"], head["measured"]["v"]]
+-        match = _hover_match(robot, wrist, head_rgb, wrist_rgb, seed)
++        match = _hover_match(robot, wrist, head_rgb, wrist_rgb, seed, prefer_seed)
+     if match is None:
+         hint = robot_io._point_at(robot, wrist, target)
+         if hint["ok"]:
+             seed = _hover_head_seed(robot, wrist, head_rgb, wrist_rgb, hint["measured"]["u"], hint["measured"]["v"])
+             if seed is not None:
+-                match = _hover_match(robot, wrist, head_rgb, wrist_rgb, seed)
++                match = _hover_match(robot, wrist, head_rgb, wrist_rgb, seed, prefer_seed)
+         elif not head["ok"]:
+             return head
+ 
+@@ -528,10 +532,26 @@
+ 
+     attempts = measured["grasp_attempts"] = []
+     tried = []
++    refocused = False
+     for trial in range(3):
+         if robot.remaining_steps <= GRIPPER_STEPS:
+             return finish(False, "too few steps to descend and lift")
+         plan = _opposed_pinch(robot, wrist, point, tried)
++        if plan is None and not refocused:
++            refocused = True
++            feature = (f"the midpoint across a narrow solid section of {target} with two opposed outer "
++                       "edges and visible free space on both sides for gripper fingers. Look beyond the "
++                       "center of the object. Avoid the middle of wide flat surfaces, tips and holes")
++            focused = _hover_measurement(robot, wrist, feature, prefer_seed=True)
++            if focused["ok"]:
++                candidate = np.asarray(focused["measured"]["point"])
++                tip = np.asarray(robot_io.arm_state(robot, arm)["measured"]["position"])
++                if (np.linalg.norm(candidate - coarse) <= HOVER_CLEARANCE_M
++                        and tip[2] - candidate[2] >= HOVER_ADJUSTMENT_M):
++                    plan = _opposed_pinch(robot, wrist, candidate, tried)
++                    if plan is not None:
++                        fresh, point, visual_target = focused, candidate, feature
++                        measured.update(hover_point=point.tolist(), ray_gap_m=fresh["measured"]["ray_gap_m"])
+         if plan is None:
+             if tried:
+                 return finish(False, f"{detail}; no distinct opposed grasp was visible at recovery hover")

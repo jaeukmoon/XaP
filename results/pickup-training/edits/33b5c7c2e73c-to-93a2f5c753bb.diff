@@ -1,0 +1,42 @@
+--- a/skills/manipulate.py
++++ b/skills/manipulate.py
+@@ -56,14 +56,17 @@
+         return {"ok": ok, "measured": measured, "why": why}
+ 
+     landmark = f"a solid grasp point near the center of {target}, avoiding holes and thin edges"
++    # A move can miss its goal and still leave a useful calibrated wrist view.
+     for clearance, visual_target in ((HOVER_CLEARANCE_M, landmark),
+-                                     (HOVER_CLEARANCE_M - HOVER_ADJUSTMENT_M, target)):
++                                     (HOVER_CLEARANCE_M - HOVER_ADJUSTMENT_M, target),
++                                     (None, landmark)):
+         if robot.remaining_steps <= GRIPPER_STEPS:
+             return finish(False, "too few steps after localisation; use a fresh episode")
+-        hover = _move_down(robot, arm, coarse + [0, 0, clearance], closed=False)
+-        if not hover["ok"]:
+-            reason = hover["why"]
+-            continue
++        if clearance is not None:
++            hover = _move_down(robot, arm, coarse + [0, 0, clearance], closed=False)
++            if not hover["ok"]:
++                reason = hover["why"]
++                continue
+         if robot.opening(arm) < 0.5:
+             opened = robot.set_gripper(arm, False)
+             if not opened["ok"] or robot.opening(arm) < 0.5:
+@@ -78,10 +81,12 @@
+             reason = "the new point is too far from the initial estimate or is above the gripper"
+             continue
+         measured.update(hover_point=point.tolist(), ray_gap_m=fresh["measured"]["ray_gap_m"])
+-        aligned = _move_down(robot, arm, [*point[:2], tip[2]], closed=False)
+-        if not aligned["ok"]:
+-            reason = aligned["why"]
+-            continue
++        if clearance is not None:
++            aligned = _move_down(robot, arm, [*point[:2], tip[2]], closed=False)
++            if not aligned["ok"]:
++                reason = aligned["why"]
++                continue
++        # From a partially reached hover, align during the open-gripper descent.
+         break
+     else:
+         return finish(False, f"no reliable observation at hover: {reason}. Check that the target is visible and reachable before retrying.")

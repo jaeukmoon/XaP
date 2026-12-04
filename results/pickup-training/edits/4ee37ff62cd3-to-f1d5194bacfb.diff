@@ -1,0 +1,37 @@
+--- a/skills/manipulate.py
++++ b/skills/manipulate.py
+@@ -362,7 +362,11 @@
+     rgb = robot.images()[wrist]
+     origin, axes, focal = camera_calibration._camera(robot, wrist)
+     pitch = MOVE_TOLERANCE_M / 2
+-    side = np.arange(-30, 31)
++    # The registration seed is a visible landmark, not necessarily a grasp.
++    # Include adjacent sections of the same surface before committing to a close.
++    search_cells = round((HOVER_CLEARANCE_M - 2 * MOVE_TOLERANCE_M) / pitch)
++    edge_cells = 18
++    side = np.arange(-search_cells - edge_cells, search_cells + edge_cells + 1)
+     gx, gy = np.meshgrid(side, side)
+     grid = np.stack((gx, gy, np.zeros_like(gx)), axis=-1) * pitch + point
+     local = (grid - origin) @ axes
+@@ -386,8 +390,8 @@
+ 
+     # Require opposed boundaries on neighbouring lines so a corner or isolated
+     # patch of color cannot be selected solely because its chord is short.
+-    centers = np.argwhere(region & (distance <= 18 ** 2))
+-    offsets = np.arange(-18, 19)
++    centers = np.argwhere(region & (distance <= search_cells ** 2))
++    offsets = np.arange(-edge_cells, edge_cells + 1)
+     lanes = np.array([-2, 0, 2])
+     options = []
+     for yaw in np.deg2rad(np.arange(-90, 90, 15)):
+@@ -416,7 +420,9 @@
+             if angle < np.deg2rad(30):
+                 valid &= np.linalg.norm(points[:, :2] - last_point[:2], axis=1) > 3 * MOVE_TOLERANCE_M
+         width = (left + right).mean(axis=1)
+-        score = 0.6 * width + np.sqrt(distance[row, col]) + np.abs(left - right).mean(axis=1)
++        # Prefer a narrow, symmetric section. Use proximity as a weaker cue
++        # because the first landmark often lies in the middle of a wide surface.
++        score = 0.6 * width + 0.35 * np.sqrt(distance[row, col]) + np.abs(left - right).mean(axis=1)
+         if valid.any():
+             best = np.argmin(np.where(valid, score, np.inf))
+             options.append((score[best], points[best], float(yaw)))

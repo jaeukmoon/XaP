@@ -1,0 +1,297 @@
+--- a/harness/LESSONS.md
++++ b/harness/LESSONS.md
+@@ -1,5 +1,5 @@
+ ## CHANGES
+ 
+-- Use the measured hover pose even after a partial move. Match a solid grasp landmark in fresh head and active-wrist RGB, then centre contact on the wrist ray at the triangulated height.
+-- Try a higher hover if the landmark or alignment is unreliable. An empty or lost grasp can use a fresh crosswise approach within the remaining steps.
+-- Qwen named the intended targets. Direct calls also failed on a partial hover and an unconfirmed lift. Use one pickup call and end with its reason if recovery fails.
++- Mark a narrow solid contact in the active wrist image and match that exact point in the fresh head image. Triangulate the height and centre the corrected contact on the wrist ray. Independent points on the same object gave mismatched rays.
++- A missing or inconsistent match gets a higher, crosswise wrist view before descent. Use measured hover and contact poses, reserve steps for closing and lifting, and check that the grasp persists at the raised pose.
++- Qwen selected the intended objects. Direct calls also closed empty, and an apparent lift received a zero native score. Call pickup once and end the episode with the result.
+--- a/harness/ROUTER_EXAMPLE.md
++++ b/harness/ROUTER_EXAMPLE.md
+@@ -10,4 +10,11 @@
+ print(picked["why"])
+ ```
+ 
+-On the next turn, call done only if pickup was confirmed. If it failed, call give_up with the reported reason.
++After a successful pickup, the entire next program is:
++
++```python
++# Finish the confirmed pickup.
++done("Pickup confirmed")
++```
++
++After a failed pickup, the entire next program is a single `give_up(...)` call with its reported reason. The pickup skill already tried recovery.
+--- a/skills/manipulate.py
++++ b/skills/manipulate.py
+@@ -13,7 +13,8 @@
+ MOVE_TOLERANCE_RAD = 0.05
+ GRIPPER_STEPS = 15  # Public set_gripper duration.
+ PICKUP_RESERVE_STEPS = 2 * GRIPPER_STEPS  # Reserve time to close and lift.
+-# Rotate the downward grasp a quarter turn about the world vertical for a regrasp.
++APPROACH_RESERVE_STEPS = PICKUP_RESERVE_STEPS + GRIPPER_STEPS  # Leave time to descend as well.
++# A quarter turn changes the wrist camera view and the direction of finger closure.
+ CROSSWISE_DOWN = (np.sqrt(0.5) * np.array([0, -1, 0, 1])).tolist()
+ 
+ 
+@@ -21,36 +22,76 @@
+     return np.asarray(robot_io.arm_state(robot, arm)["measured"]["position"])
+ 
+ 
+-def _move_tip(robot, arm, point, wxyz, closed, reserve=0):
++def _move_tip(robot, arm, point, wxyz, closed, reserve=0, tolerance_m=MOVE_TOLERANCE_M):
+     wrist = np.asarray(point) - robot_io.GRASP_AHEAD_M * robot_io._forward(wxyz)
+-    return robot.move_eef(arm, wrist.tolist(), quaternion_wxyz=wxyz, gripper_closed=closed,
++    return robot.move_eef(arm, wrist.tolist(), quaternion_wxyz=wxyz, gripper_closed=closed, tolerance_m=tolerance_m,
+                           max_steps=max(0, robot.remaining_steps - max(1, reserve)))
+ 
+ 
+-def _hover_measurement(robot, wrist, landmark):
+-    head = robot_io._point_at(robot, "cam_high", landmark)
++def _crop_at(image, u, v):
++    height, width = image.shape[:2]
++    crop_width, crop_height = width // 3, height // 3
++    left = int(np.clip(u - crop_width / 2, 0, width - crop_width))
++    top = int(np.clip(v - crop_height / 2, 0, height - crop_height))
++    return image[top:top + crop_height, left:left + crop_width, :3].copy(), left, top
++
++
++def _hover_measurement(robot, wrist, landmark, target, coarse, tip):
++    images = robot.images()
++    if "cam_high" not in images or wrist not in images:
++        return {"ok": False, "measured": {}, "why": "restore the head and active wrist RGB views"}
+     near = robot_io._point_at(robot, wrist, landmark)
+-    for view in (head, near):
+-        if not view["ok"]:
+-            return view
+-    u, v = head["measured"]["u"], head["measured"]["v"]
++    if not near["ok"]:
++        return near
+     wrist_u, wrist_v = near["measured"]["u"], near["measured"]["v"]
++    measured = {"wrist_pixel": [wrist_u, wrist_v]}
++
++    # The coarse height only centres the head crop. The matched pixels determine contact depth.
++    anchor = camera_calibration._pixel_ray(robot, wrist, wrist_u, wrist_v, plane_z=float(coarse[2]))
++    if not anchor["ok"]:
++        return {"ok": False, "measured": measured, "why": "the wrist landmark needs a higher view"}
++    centre = camera_calibration._world_to_pixel(robot, "cam_high", *anchor["measured"]["point_on_plane"])
++    if not centre["ok"]:
++        return {"ok": False, "measured": measured, "why": "the corresponding region is behind the head camera"}
++    head, left, top = _crop_at(images["cam_high"], centre["measured"]["u"], centre["measured"]["v"])
++    reference, ref_left, ref_top = _crop_at(images[wrist], wrist_u, wrist_v)
++    marker_x, marker_y = round(wrist_u) - ref_left, round(wrist_v) - ref_top
++    # Leave the actual contact pixel visible inside the red crosshair.
++    for dx, dy in ((0, 1), (0, -1), (1, 0), (-1, 0)):
++        for radius in range(3, 9):
++            x, y = marker_x + radius * dx, marker_y + radius * dy
++            if 0 <= x < reference.shape[1] and 0 <= y < reference.shape[0]:
++                reference[y, x] = [255, 0, 0]
++    pair = np.concatenate((head, reference), axis=1)
++    matched = robot_io._pointed(
++        robot, f"the exact same physical spot on {target} in the LEFT panel as the red crosshair marks "
++        "in the RIGHT panel. The panels show the same scene from different cameras. "
++        "Use coordinates relative to the whole two-panel image. If the spot is hidden in the left panel, return null",
++        robot_io._png(pair))
++    if matched is None or matched[0] * (pair.shape[1] - 1) >= head.shape[1]:
++        return {"ok": False, "measured": measured, "why": "the marked wrist landmark could not be matched in the head view"}
++    u = left + matched[0] * (pair.shape[1] - 1)
++    v = top + matched[1] * (head.shape[0] - 1)
++    measured["head_pixel"] = [round(u, 1), round(v, 1)]
+     stereo = camera_calibration._triangulate(robot, "cam_high", u, v, wrist, wrist_u, wrist_v)
++    measured.update(stereo["measured"])
+     if not stereo["ok"]:
+-        return stereo
+-    gap = stereo["measured"]["ray_gap_m"]
+-    if gap > CONTACT_CLEARANCE_M:
+-        return {"ok": False, "measured": {"ray_gap_m": gap},
++        return {"ok": False, "measured": measured, "why": stereo["why"]}
++    if measured["ray_gap_m"] > CONTACT_CLEARANCE_M:
++        return {"ok": False, "measured": measured,
+                 "why": "the head and wrist disagree on the grasp landmark"}
+ 
+     # Use the two views for height and keep the contact centred on the close-up wrist pixel.
+-    height = stereo["measured"]["point"][2]
++    height = measured["point"][2]
+     contact = camera_calibration._pixel_ray(robot, wrist, wrist_u, wrist_v, plane_z=height)
+     if not contact["ok"]:
+         return contact
+-    return {"ok": True, "measured": {"point": contact["measured"]["point_on_plane"],
+-                                     "ray_gap_m": gap, "head_pixel": [u, v]},
+-            "why": "fresh head and wrist observations of the grasp landmark"}
++    measured["point"] = contact["measured"]["point_on_plane"]
++    if np.linalg.norm(np.asarray(measured["point"]) - coarse) > HOVER_CLEARANCE_M:
++        return {"ok": False, "measured": measured, "why": "the matched landmark is too far from the located object"}
++    if tip[2] - height < CONTACT_CLEARANCE_M:
++        return {"ok": False, "measured": measured, "why": "the measured hover is too low for this landmark"}
++    return {"ok": True, "measured": measured, "why": "matched grasp landmark in fresh head and wrist RGB"}
+ 
+ 
+ def _target_followed(robot, landmark, before, point, raised):
+@@ -70,13 +111,13 @@
+     """Pick up the object described in the instruction and lift it vertically by lift_m metres."""
+     if not isinstance(target, str) or not target.strip() or not camera_calibration._finite(lift_m) or lift_m <= 0:
+         return {"ok": False, "measured": {}, "why": "describe the object and give a positive lift distance in metres"}
+-    if robot.remaining_steps <= PICKUP_RESERVE_STEPS:
++    if robot.remaining_steps <= APPROACH_RESERVE_STEPS:
+         return {"ok": False, "measured": {}, "why": "too few steps for pickup. Use a fresh episode"}
+     if robot.vlm is None or not all(camera in robot.images() for camera in camera_calibration.CAMERAS):
+         return {"ok": False, "measured": {}, "why": "enable vision with head and both wrist RGB views for arm selection"}
+ 
+     target = target.strip()
+-    initial = measure.locate(robot, target)
++    initial = measure._locate(robot, target, reserve=APPROACH_RESERVE_STEPS + GRIPPER_STEPS)
+     if not initial["ok"]:
+         return initial
+     coarse = np.asarray(initial["measured"]["point"])
+@@ -84,9 +125,9 @@
+     wrist = f"cam_{arm}_wrist"
+     measured = {"arm": arm, "initial_point": coarse.tolist(), "attempts": []}
+     wxyz = robot_io.POINTING["down"]
+-    landmark = (f"the middle of a narrow solid part of {target} with room for fingers on opposite sides. "
+-                "Use the shaft if it has a handle, or the solid body between the wheels if wheeled. "
+-                "Avoid holes, thin tips, and wide flat ends")
++    landmark = (f"the centre of a visible narrow solid section of {target} with room on both sides for the gripper. "
++                "For a handled object prefer the shaft or neck. For a wheeled object choose the body between the wheels. "
++                "Avoid holes, thin tips and broad flat ends. If suitable contact is hidden, return null")
+     retry_point = None
+     why = "the grasp landmark was not visible"
+ 
+@@ -94,37 +135,36 @@
+         attempt["why"] = reason
+         return {"ok": ok, "measured": measured, "why": reason}
+ 
+-    for clearance in (HOVER_CLEARANCE_M, HOVER_CLEARANCE_M + HOVER_ADJUSTMENT_M):
++    for clearance, approach in ((HOVER_CLEARANCE_M, robot_io.POINTING["down"]),
++                                (HOVER_CLEARANCE_M + HOVER_ADJUSTMENT_M, CROSSWISE_DOWN)):
+         if measured["attempts"]:
+             measured["attempts"][-1]["why"] = why
+         attempt = {}
+         measured["attempts"].append(attempt)
+-        if robot.remaining_steps <= PICKUP_RESERVE_STEPS:
++        if robot.remaining_steps <= APPROACH_RESERVE_STEPS:
+             return finish(False, "too few steps remain for a pickup approach. Use a fresh episode")
+         if retry_point is not None:
+             # Raise vertically before opening or turning near the work surface.
+             position = _tip(robot, arm)
+             retreat = _move_tip(robot, arm, [*position[:2], max(position[2], retry_point[2] + clearance)],
+-                                wxyz, None, reserve=PICKUP_RESERVE_STEPS)
++                                wxyz, None, reserve=APPROACH_RESERVE_STEPS)
+             if not retreat["ok"]:
+                 return finish(False, f"could not retreat above the last contact. {retreat['why']}")
+             coarse = retry_point
+-            wxyz = CROSSWISE_DOWN
+ 
+         # A stalled hover can still give useful RGB at its measured pose.
+-        hover = _move_tip(robot, arm, coarse + [0, 0, clearance], wxyz, False, reserve=PICKUP_RESERVE_STEPS)
++        wxyz = approach
++        hover = _move_tip(robot, arm, coarse + [0, 0, clearance], wxyz, False,
++                          reserve=APPROACH_RESERVE_STEPS, tolerance_m=CONTACT_CLEARANCE_M)
+         tip = _tip(robot, arm)
+         attempt.update(hover_pose=tip.tolist(), hover_move_ok=hover["ok"])
+-        fresh = _hover_measurement(robot, wrist, landmark)
++        fresh = _hover_measurement(robot, wrist, landmark, target, coarse, tip)
++        attempt.update(fresh["measured"])
+         if not fresh["ok"]:
+-            attempt.update(fresh["measured"])
+             why = f"no reliable hover observation. {fresh['why']}"
+             continue
+         point = np.asarray(fresh["measured"]["point"])
+-        attempt.update(hover_point=point.round(4).tolist(), ray_gap_m=fresh["measured"]["ray_gap_m"])
+-        if np.linalg.norm(point - coarse) > HOVER_CLEARANCE_M or tip[2] - point[2] < CONTACT_CLEARANCE_M:
+-            why = "the landmark shifted too far or there is too little clearance at the measured hover"
+-            continue
++        attempt["hover_point"] = attempt.pop("point")
+ 
+         if robot.opening(arm) < 0.5:
+             if robot.remaining_steps <= PICKUP_RESERVE_STEPS + GRIPPER_STEPS:
+@@ -133,7 +173,7 @@
+             if not opened["ok"] or robot.opening(arm) < 0.5:
+                 return finish(False, "the gripper did not open at hover. Clear it before trying again")
+ 
+-        aligned = _move_tip(robot, arm, [*point[:2], tip[2]], wxyz, False, reserve=PICKUP_RESERVE_STEPS)
++        aligned = _move_tip(robot, arm, [*point[:2], tip[2]], wxyz, False, reserve=APPROACH_RESERVE_STEPS)
+         tip = _tip(robot, arm)
+         angle_ok = aligned["ok"] or aligned["measured"].get("angle_rad", float("inf")) <= MOVE_TOLERANCE_RAD
+         if (not angle_ok or np.linalg.norm(tip[:2] - point[:2]) > 2 * MOVE_TOLERANCE_M
+@@ -148,11 +188,9 @@
+         offset = tip - point
+         attempt["contact_point"] = tip.tolist()
+         retry_point = point
+-        if not descent["ok"] and not (
+-            descent["measured"].get("angle_rad", float("inf")) <= MOVE_TOLERANCE_RAD
+-            and np.linalg.norm(offset[:2]) <= 2 * MOVE_TOLERANCE_M
+-            and 0 <= offset[2] <= CONTACT_CLEARANCE_M
+-        ):
++        if ((not descent["ok"] and descent["measured"].get("angle_rad", float("inf")) > MOVE_TOLERANCE_RAD)
++                or np.linalg.norm(offset[:2]) > 2 * MOVE_TOLERANCE_M
++                or not -MOVE_TOLERANCE_M <= offset[2] <= CONTACT_CLEARANCE_M):
+             why = "the descent stopped outside grasp range"
+             continue
+ 
+@@ -169,9 +207,17 @@
+         if attempt["opening"] <= 0:
+             why = "the gripper lost the object during lift"
+             continue
+-        if not lift["ok"]:
++        if raised[2] < lift_m:
+             return finish(False, f"the vertical lift was blocked. {lift['why']}")
+-        if not _target_followed(robot, landmark, fresh["measured"]["head_pixel"], point, raised):
++        # Check the opening after a sustained close at the raised pose as well as during motion.
++        settle_steps = min(GRIPPER_STEPS, robot.remaining_steps - 1)
++        if settle_steps > 0:
++            robot.set_gripper(arm, True, steps=settle_steps)
++        raised = _tip(robot, arm) - tip
++        attempt.update(gripper_rise_m=round(float(raised[2]), 4), opening=robot.opening(arm))
++        if attempt["opening"] <= 0:
++            return finish(False, "the grasp slipped at the raised pose. Change the approach before trying again")
++        if raised[2] < lift_m or not _target_followed(robot, landmark, fresh["measured"]["head_pixel"], point, raised):
+             return finish(False, "the gripper rose but target motion was unconfirmed. Inspect the hold")
+         return finish(True, "the gripper lifted while holding and the target followed in the head view")
+ 
+--- a/skills/measure.py
++++ b/skills/measure.py
+@@ -5,6 +5,10 @@
+ 
+ def locate(robot, target):
+     """Get the world position of a described thing from the head camera and a wrist camera; an arm moves to look only when no wrist camera sees it yet. measured: point [x, y, z], nearest_arm, ray_gap_m, arm_moved."""
++    return _locate(robot, target)
++
++
++def _locate(robot, target, reserve=0):
+     far = robot_io._point_at(robot, "cam_high", target)
+     if not far["ok"]:
+         return far
+@@ -37,11 +41,20 @@
+         return {"ok": False, "measured": measured, "why": f"no wrist camera sees {target}, and {guess['why']}"}
+     why = f"the {side} arm could not reach a view of {target}"
+     for elevation in (60.0, 45.0):
++        steps = robot.remaining_steps - reserve
++        if steps <= 0:
++            break
+         view = camera_calibration._wrist_view_pose(robot, side, *guess["measured"]["point_on_plane"],
+                                                    elevation_deg=elevation)["measured"]
+-        if not robot.move_eef(side, view["position"], quaternion_wxyz=view["wxyz"])["ok"]:
++        move = robot.move_eef(side, view["position"], quaternion_wxyz=view["wxyz"], max_steps=min(80, steps))
++        if move["measured"].get("steps", 0) > 0 or move["ok"]:
++            measured["arm_moved"] = side
++        far = robot_io._point_at(robot, "cam_high", target)
++        if not far["ok"]:
++            why = far["why"]
+             continue
+-        measured["arm_moved"] = side
++        head = far["measured"]
++        measured["head_pixel"] = [head["u"], head["v"]]
+         found, why = two_views(f"cam_{side}_wrist", 0.03)
+         if found:
+             return {"ok": True, "measured": found, "why": why}
+--- a/tasks/general_pickup/router.json
++++ b/tasks/general_pickup/router.json
+@@ -1,5 +1,5 @@
+ {
+-  "note": "Call manipulate.pick_up once with the target phrase and the lift in metres. The skill handles recovery. Stop with the reason if it fails. On the next turn, call give_up after failure or done after confirmed pickup.",
++  "note": "On the first turn, call manipulate.pick_up with the target phrase and lift in metres. If the last result already contains a pickup attempt, end the episode. Reply with only give_up(reason) after failure or done(answer) after success.",
+   "tools": {
+     "manipulate.pick_up": {"skill": "manipulate.pick_up"}
+   }

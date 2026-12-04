@@ -1,0 +1,154 @@
+--- a/skills/manipulate.py
++++ b/skills/manipulate.py
+@@ -71,6 +71,77 @@
+         robot, "cam_high", u, v, wrist, near["measured"]["u"], near["measured"]["v"])
+     result["measured"]["head_pixel"] = [u, v]
+     return result
++
++
++def _retry_pinch(robot, arm, wrist, target, previous_point, previous_yaw):
++    """Find one different pinch from opposed contacts seen after a missed grasp."""
++    if robot.remaining_steps <= 3 * GRIPPER_STEPS:
++        return None
++
++    tip = np.asarray(robot_io.arm_state(robot, arm)["measured"]["position"])
++    if tip[2] < previous_point[2] + HOVER_CLEARANCE_M - MOVE_TOLERANCE_M:
++        lifted = _move_down(robot, arm, [*tip[:2], previous_point[2] + HOVER_CLEARANCE_M],
++                            closed=False, yaw=previous_yaw)
++        if not lifted["ok"]:
++            return None
++        tip = np.asarray(robot_io.arm_state(robot, arm)["measured"]["position"])
++    if robot.remaining_steps <= 2 * GRIPPER_STEPS:
++        return None
++
++    reply = robot.vlm(
++        f"Choose a part of {target} that can be pinched from above. Mark two opposing side "
++        "contacts across the narrow dimension of the same solid part, at the same height. "
++        "Prefer a solid stem or straight side walls. Avoid wide scoops, holes, wheels, "
++        "tapered ends, and neighboring objects. Name the specific part so it can be found "
++        "in the head view. If no pair is clearly visible, return null. "
++        'Return JSON {"part": "short part name", "contacts_2d": [[x1, y1], [x2, y2]]} '
++        "on a 0 to 1000 image scale.",
++        robot.png(wrist),
++    )
++    for block in re.findall(r"\{[^{}]*\}", reply):
++        try:
++            proposal = json.loads(block)
++            part = proposal["part"]
++            (x1, y1), (x2, y2) = proposal["contacts_2d"]
++        except (KeyError, TypeError, ValueError):
++            continue
++        if isinstance(part, str) and part.strip() and all(
++            camera_calibration._finite(n) and 0 <= n <= 1000 for n in (x1, y1, x2, y2)
++        ):
++            break
++    else:
++        return None
++
++    pixels = np.array([[x1, y1], [x2, y2]]) * [639 / 1000, 479 / 1000]
++    visual_target = f"the midpoint across the width of {part.strip()} on {target}"
++    head = robot_io._point_at(robot, "cam_high", visual_target)
++    if not head["ok"]:
++        return None
++    u, v = (head["measured"][key] for key in ("u", "v"))
++    fresh = camera_calibration._triangulate(robot, "cam_high", u, v, wrist, *pixels.mean(axis=0))
++    if not fresh["ok"] or fresh["measured"]["ray_gap_m"] > CONTACT_CLEARANCE_M:
++        return None
++    point = np.asarray(fresh["measured"]["point"])
++    if np.linalg.norm(point - previous_point) > HOVER_CLEARANCE_M or tip[2] - point[2] < HOVER_ADJUSTMENT_M:
++        return None
++
++    rays = [camera_calibration._pixel_ray(robot, wrist, *pixel, plane_z=float(point[2])) for pixel in pixels]
++    if not all(ray["ok"] for ray in rays):
++        return None
++    first, second = (np.asarray(ray["measured"]["point_on_plane"][:2]) for ray in rays)
++    dx, dy = second - first
++    if np.hypot(dx, dy) < MOVE_TOLERANCE_M:
++        return None
++    yaw = float((np.arctan2(dy, dx) + np.pi / 2) % np.pi - np.pi / 2)
++    yaw_change = abs((yaw - previous_yaw + np.pi / 2) % np.pi - np.pi / 2)
++    if np.linalg.norm(point - previous_point) <= 2 * MOVE_TOLERANCE_M and yaw_change < np.pi / 6:
++        return None
++
++    aligned = _move_down(robot, arm, [*point[:2], tip[2]], closed=False, yaw=yaw)
++    if not aligned["ok"] or robot.opening(arm) < 0.5:
++        return None
++    fresh["measured"]["head_pixel"] = [u, v]
++    return fresh, visual_target, yaw
+ 
+ 
+ def pick_up(robot, target, lift_m=0.10):
+@@ -139,32 +210,47 @@
+     else:
+         return finish(False, f"no reliable observation at hover: {reason}. Check that the target is visible and reachable before retrying.")
+ 
+-    if robot.remaining_steps <= GRIPPER_STEPS:
+-        return finish(False, "too few steps to descend and lift; use a fresh episode")
+-    descent = _move_down(robot, arm, point, closed=False, yaw=grasp_yaw)
+-    tip = np.asarray(robot_io.arm_state(robot, arm)["measured"]["position"])
+-    offset = tip - point
+-    measured["contact_point"] = tip.tolist()
+-    if not descent["ok"] and not (
+-        np.linalg.norm(offset[:2]) <= 2 * MOVE_TOLERANCE_M
+-        and 0 <= offset[2] <= CONTACT_CLEARANCE_M
+-    ):
+-        return finish(False, f"descent stopped outside grasp range: {descent['why']}")
+-    if robot.remaining_steps <= GRIPPER_STEPS:
+-        return finish(False, "too few steps to close and lift; use a fresh episode")
+-
+-    grip = robot.set_gripper(arm, True)
+-    measured["opening"] = robot.opening(arm)
+-    if not grip["ok"] or measured["opening"] <= 0:
+-        return finish(False, "the gripper closed empty or could not close; try a clearer view of the graspable part")
+-    tip = np.asarray(robot_io.arm_state(robot, arm)["measured"]["position"])
+-    lift = _move_down(robot, arm, tip + [0, 0, lift_m + MOVE_TOLERANCE_M], closed=True, yaw=grasp_yaw)
+-    raised = np.asarray(robot_io.arm_state(robot, arm)["measured"]["position"]) - tip
+-    measured.update(gripper_rise_m=round(float(raised[2]), 4), opening=robot.opening(arm))
+-    if not lift["ok"]:
+-        return finish(False, f"the vertical lift was blocked: {lift['why']}")
+-    if measured["opening"] <= 0:
+-        return finish(False, "the gripper lost the object during the lift; reobserve it before retrying")
++    for attempt in range(2):
++        if robot.remaining_steps <= GRIPPER_STEPS:
++            return finish(False, "too few steps to descend and lift; use a fresh episode")
++        descent = _move_down(robot, arm, point, closed=False, yaw=grasp_yaw)
++        tip = np.asarray(robot_io.arm_state(robot, arm)["measured"]["position"])
++        offset = tip - point
++        measured["contact_point"] = tip.tolist()
++        if not descent["ok"] and not (
++            np.linalg.norm(offset[:2]) <= 2 * MOVE_TOLERANCE_M
++            and 0 <= offset[2] <= CONTACT_CLEARANCE_M
++        ):
++            return finish(False, f"descent stopped outside grasp range: {descent['why']}")
++        if robot.remaining_steps <= GRIPPER_STEPS:
++            return finish(False, "too few steps to close and lift; use a fresh episode")
++
++        grip = robot.set_gripper(arm, True)
++        measured["opening"] = robot.opening(arm)
++        if not grip["ok"]:
++            return finish(False, "the gripper could not close")
++        if measured["opening"] <= 0:
++            why = "the gripper closed empty"
++        else:
++            tip = np.asarray(robot_io.arm_state(robot, arm)["measured"]["position"])
++            lift = _move_down(robot, arm, tip + [0, 0, lift_m + MOVE_TOLERANCE_M], closed=True, yaw=grasp_yaw)
++            raised = np.asarray(robot_io.arm_state(robot, arm)["measured"]["position"]) - tip
++            measured.update(gripper_rise_m=round(float(raised[2]), 4), opening=robot.opening(arm))
++            if not lift["ok"]:
++                return finish(False, f"the vertical lift was blocked: {lift['why']}")
++            if measured["opening"] > 0:
++                break
++            why = "the gripper lost the object during the lift"
++
++        retry = _retry_pinch(robot, arm, wrist, target, point, grasp_yaw) if attempt == 0 else None
++        if retry is None:
++            return finish(False, f"{why}; reobserve the graspable part before retrying")
++        fresh, visual_target, grasp_yaw = retry
++        point = np.asarray(fresh["measured"]["point"])
++        measured.pop("gripper_rise_m", None)
++        measured.update(retry_reason=why, retry_point=point.tolist(),
++                        retry_ray_gap_m=fresh["measured"]["ray_gap_m"],
++                        grasp_yaw_deg=round(float(np.rad2deg(grasp_yaw)), 1))
+ 
+     after = robot_io._point_at(robot, "cam_high", visual_target)
+     if not after["ok"]:

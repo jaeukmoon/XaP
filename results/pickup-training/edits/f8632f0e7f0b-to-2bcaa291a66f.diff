@@ -1,0 +1,14 @@
+--- a/skills/manipulate.py
++++ b/skills/manipulate.py
+@@ -456,8 +456,9 @@
+     measured.update(gripper_rise_m=round(float(raised[2]), 4), opening=robot.opening(arm))
+     if measured["opening"] <= 0:
+         return "slip", "the gripper lost contact during the lift"
+-    if not lift["ok"] and (measured["gripper_rise_m"] < lift_m
+-                           or np.linalg.norm(raised[:2]) > CONTACT_CLEARANCE_M):
++    # move_eef checks the full pose. Once the pads reach the requested rise,
++    # keep the grasp closed and let the head view check the measured motion.
++    if not lift["ok"] and measured["gripper_rise_m"] < lift_m:
+         return "blocked", f"the vertical lift was blocked: {lift['why']}"
+ 
+     # Give the load time to settle at lift height before checking the head view.

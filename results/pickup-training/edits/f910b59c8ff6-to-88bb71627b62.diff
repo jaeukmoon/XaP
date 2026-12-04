@@ -1,0 +1,16 @@
+--- a/skills/manipulate.py
++++ b/skills/manipulate.py
+@@ -467,10 +467,9 @@
+             angle = abs((yaw - last_yaw + np.pi / 2) % np.pi - np.pi / 2)
+             if last_outcome == "empty" or angle < np.deg2rad(30):
+                 valid &= np.linalg.norm(points[:, :2] - last_point[:2], axis=1) > 3 * MOVE_TOLERANCE_M
+-        width = (left + right).mean(axis=1)
+-        # Prefer a narrow, symmetric section. Use proximity as a weaker cue
+-        # because the first landmark often lies in the middle of a wide surface.
+-        score = (0.6 * width + 0.35 * np.sqrt(distance[row, col])
++        # The width limits already enforce pad clearance. Within that range,
++        # keep the grasp near the solid landmark instead of favoring narrow tips.
++        score = (np.sqrt(distance[row, col])
+                  + np.abs(left - right).mean(axis=1) + 4 * (1 - agreement))
+         if valid.any():
+             best = np.argmin(np.where(valid, score, np.inf))

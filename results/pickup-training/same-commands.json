@@ -1,0 +1,86 @@
+[
+  {
+    "episode": "412fc0e8ecb64861a4184655195b51b3",
+    "source_episode": "753a314a9e5f43428660891e1ab1e136",
+    "success": true,
+    "score": 1.0,
+    "shared_steps": 97,
+    "executed_steps": 97,
+    "first_different_state_step": null,
+    "max_joint_difference_rad": 0.0,
+    "max_gripper_opening_difference": 0.0,
+    "matching_initial_fields": [
+      "states",
+      "eef_positions",
+      "eef_quaternions_wxyz",
+      "instruction",
+      "remaining_steps"
+    ],
+    "command_sha256": "1c518ab93eb843cfcd266773da53d9ca18b8649253990d24b36cb06fa2c5b618",
+    "repeat": 1,
+    "layout": 1
+  },
+  {
+    "episode": "f4926be7b358461eb81f7fdf08ed2dc3",
+    "source_episode": "b34d023e11924567b0fa3bce3ae4c591",
+    "success": true,
+    "score": 1.0,
+    "shared_steps": 123,
+    "executed_steps": 123,
+    "first_different_state_step": null,
+    "max_joint_difference_rad": 0.0,
+    "max_gripper_opening_difference": 0.0,
+    "matching_initial_fields": [
+      "states",
+      "eef_positions",
+      "eef_quaternions_wxyz",
+      "instruction",
+      "remaining_steps"
+    ],
+    "command_sha256": "51209ac7698f9312a68d275c6a11bf5d4637d19204a51dad28a2dfb430c99358",
+    "repeat": 1,
+    "layout": 3
+  },
+  {
+    "episode": "5033f4a4c2e64513bc310a90bac9a25c",
+    "source_episode": "b34d023e11924567b0fa3bce3ae4c591",
+    "success": true,
+    "score": 1.0,
+    "shared_steps": 123,
+    "executed_steps": 123,
+    "first_different_state_step": null,
+    "max_joint_difference_rad": 0.0,
+    "max_gripper_opening_difference": 0.0,
+    "matching_initial_fields": [
+      "states",
+      "eef_positions",
+      "eef_quaternions_wxyz",
+      "instruction",
+      "remaining_steps"
+    ],
+    "command_sha256": "51209ac7698f9312a68d275c6a11bf5d4637d19204a51dad28a2dfb430c99358",
+    "repeat": 2,
+    "layout": 3
+  },
+  {
+    "episode": "b2c3ecfee3f349a89abae6f8fdfdb270",
+    "source_episode": "753a314a9e5f43428660891e1ab1e136",
+    "success": true,
+    "score": 1.0,
+    "shared_steps": 97,
+    "executed_steps": 97,
+    "first_different_state_step": null,
+    "max_joint_difference_rad": 0.0,
+    "max_gripper_opening_difference": 0.0,
+    "matching_initial_fields": [
+      "states",
+      "eef_positions",
+      "eef_quaternions_wxyz",
+      "instruction",
+      "remaining_steps"
+    ],
+    "command_sha256": "1c518ab93eb843cfcd266773da53d9ca18b8649253990d24b36cb06fa2c5b618",
+    "repeat": 2,
+    "layout": 1
+  }
+]

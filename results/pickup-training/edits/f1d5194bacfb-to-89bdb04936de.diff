@@ -1,0 +1,122 @@
+--- a/skills/manipulate.py
++++ b/skills/manipulate.py
+@@ -357,10 +357,44 @@
+ 
+ 
+ 
++def _pinch_height(profiles, wrist_origin, head_camera, head_colors, material):
++    """Find a height where both boundaries of a wrist profile agree in head RGB."""
++    head_origin, head_axes, focal = head_camera
++    h, w = head_colors.shape[:2]
++    rays = profiles - wrist_origin
++    # Move along wrist rays so a height change preserves the wrist observation.
++    per_metre = rays / rays[..., 2:3]
++    agreement = np.zeros(len(profiles))
++    correction = np.zeros(len(profiles))
++    for dz in (0.0, -0.005, 0.005, -0.01, 0.01, -0.015, 0.015, -0.02, 0.02):
++        local = (profiles + dz * per_metre - head_origin) @ head_axes
++        depth = -local[..., 2]
++        uv = np.rint([320, 240] + local[..., :2] * [focal, -focal]
++                     / np.maximum(depth[..., None], 1e-6)).astype(int)
++        u, v = np.moveaxis(uv, -1, 0)
++        visible = (depth > 0) & (u >= 0) & (u < w) & (v >= 0) & (v < h)
++        samples = head_colors[v.clip(0, h - 1), u.clip(0, w - 1)]
++        support = _hover_material_support(samples, material)
++        interior = support[..., 1:4].min(axis=-1)
++        exterior = 1 - support[..., [0, 4]].max(axis=-1)
++        # Neighbouring lines prevent a single bright pixel from validating a pinch.
++        lane_agreement = visible.all(axis=-1) * np.minimum(interior, exterior)
++        score = np.median(lane_agreement, axis=-1) - 0.10 * abs(dz) / CONTACT_CLEARANCE_M
++        better = score > agreement
++        agreement[better] = score[better]
++        correction[better] = dz
++    return agreement, correction
++
++
+ def _opposed_pinch(robot, wrist, point, tried):
+-    """Find a supported cross-section with room for both pads in wrist RGB."""
+-    rgb = robot.images()[wrist]
++    """Find a pinch with opposed boundaries supported in both RGB views."""
++    images = robot.images()
++    rgb = images[wrist]
+     origin, axes, focal = camera_calibration._camera(robot, wrist)
++    if origin[2] - point[2] <= CONTACT_CLEARANCE_M:
++        return None
++    head_camera = camera_calibration._camera(robot, "cam_high")
++    head_colors = _hover_chroma(images["cam_high"])
+     pitch = MOVE_TOLERANCE_M / 2
+     # The registration seed is a visible landmark, not necessarily a grasp.
+     # Include adjacent sections of the same surface before committing to a close.
+@@ -412,9 +446,22 @@
+         margin = 3
+         outer = ((offsets < -left[..., None]) & (offsets >= -left[..., None] - margin)
+                  | (offsets > right[..., None]) & (offsets <= right[..., None] + margin))
+-        valid &= ((~supported & visible[rows, cols] & in_grid) | ~outer).all(axis=(1, 2))
+-        row, col = centers.T
+-        points = grid[row, col]
++        valid &= ((~foreground[rows, cols] & visible[rows, cols] & in_grid) | ~outer).all(axis=(1, 2))
++        indices = np.flatnonzero(valid)
++        if not len(indices):
++            continue
++        rows, cols = rows[indices], cols[indices]
++        left, right = left[indices], right[indices]
++        profile_slots = mid + np.stack((-left - 2, -left + 2, np.zeros_like(left),
++                                        right - 2, right + 2), axis=-1)
++        profiles = grid[np.take_along_axis(rows, profile_slots, axis=-1),
++                        np.take_along_axis(cols, profile_slots, axis=-1)]
++        agreement, dz = _pinch_height(profiles, origin, head_camera, head_colors, material)
++        valid = agreement >= 0.40
++        row, col = centers[indices].T
++        rays = grid[row, col] - origin
++        points = grid[row, col] + dz[:, None] * rays / rays[:, 2:3]
++        valid &= np.linalg.norm(points - point, axis=1) <= HOVER_CLEARANCE_M
+         for last_point, last_yaw in tried:
+             angle = abs((yaw - last_yaw + np.pi / 2) % np.pi - np.pi / 2)
+             if angle < np.deg2rad(30):
+@@ -422,7 +469,8 @@
+         width = (left + right).mean(axis=1)
+         # Prefer a narrow, symmetric section. Use proximity as a weaker cue
+         # because the first landmark often lies in the middle of a wide surface.
+-        score = 0.6 * width + 0.35 * np.sqrt(distance[row, col]) + np.abs(left - right).mean(axis=1)
++        score = (0.6 * width + 0.35 * np.sqrt(distance[row, col])
++                 + np.abs(left - right).mean(axis=1) + 4 * (1 - agreement))
+         if valid.any():
+             best = np.argmin(np.where(valid, score, np.inf))
+             options.append((score[best], points[best], float(yaw)))
+@@ -559,22 +607,20 @@
+                         fresh, point, visual_target = focused, candidate, feature
+                         measured.update(hover_point=point.tolist(), ray_gap_m=fresh["measured"]["ray_gap_m"])
+         if plan is None:
+-            if tried:
+-                return finish(False, f"{detail}; no distinct opposed grasp was visible at recovery hover")
+-            grasp_point = point
+-        else:
+-            center, yaw = plan
+-            # Choose the equivalent jaw orientation closest to the current wrist yaw.
+-            turn = (yaw - grasp_yaw + np.pi / 2) % np.pi - np.pi / 2
+-            tip = np.asarray(robot_io.arm_state(robot, arm)["measured"]["position"])
+-            grasp_point = center - [0, 0, PINCH_SEATING_M]
+-            if tip[2] - center[2] < HOVER_ADJUSTMENT_M:
+-                return finish(False, "the wrist is too close to the target to align both pads")
+-            if abs(turn) > 1e-6 or np.linalg.norm(tip[:2] - center[:2]) > MOVE_TOLERANCE_M:
+-                aligned = _move_down(robot, arm, [*center[:2], tip[2]], closed=False, yaw=grasp_yaw + turn)
+-                if not aligned["ok"]:
+-                    return finish(False, f"could not align the pads above the grasp: {aligned['why']}")
+-                grasp_yaw += turn
++            reason = "head and wrist RGB did not agree on an opposed grasp"
++            return finish(False, f"{detail}; {reason}" if tried else reason)
++        center, yaw = plan
++        # Choose the equivalent jaw orientation closest to the current wrist yaw.
++        turn = (yaw - grasp_yaw + np.pi / 2) % np.pi - np.pi / 2
++        tip = np.asarray(robot_io.arm_state(robot, arm)["measured"]["position"])
++        grasp_point = center - [0, 0, PINCH_SEATING_M]
++        if tip[2] - center[2] < HOVER_ADJUSTMENT_M:
++            return finish(False, "the wrist is too close to the target to align both pads")
++        if abs(turn) > 1e-6 or np.linalg.norm(tip[:2] - center[:2]) > MOVE_TOLERANCE_M:
++            aligned = _move_down(robot, arm, [*center[:2], tip[2]], closed=False, yaw=grasp_yaw + turn)
++            if not aligned["ok"]:
++                return finish(False, f"could not align the pads above the grasp: {aligned['why']}")
++            grasp_yaw += turn
+ 
+         attempt = {"grasp_yaw_deg": round(float(np.rad2deg(grasp_yaw)), 1)}
+         outcome, detail = _grasp_and_lift(robot, arm, grasp_point, grasp_yaw, lift_m, attempt)

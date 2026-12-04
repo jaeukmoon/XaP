@@ -1,0 +1,37 @@
+--- a/skills/manipulate.py
++++ b/skills/manipulate.py
+@@ -17,6 +17,7 @@
+ MOVE_TOLERANCE_M = 0.005  # Public move_eef position tolerance.
+ GRIPPER_STEPS = 15  # Measured close duration in the practice traces.
+ PINCH_SEATING_M = 2 * MOVE_TOLERANCE_M
++LIFT_RESERVE_M = 0.05
+ 
+ 
+ def _move_down(robot, arm, point, closed, yaw=0.0):
+@@ -443,13 +444,19 @@
+         return "blocked", f"the gripper could not close: {grip['why']}"
+ 
+     tip = np.asarray(robot_io.arm_state(robot, arm)["measured"]["position"])
+-    lift = _move_down(robot, arm, tip + [0, 0, lift_m + MOVE_TOLERANCE_M], closed=True, yaw=yaw)
+-    raised = np.asarray(robot_io.arm_state(robot, arm)["measured"]["position"]) - tip
+-    measured.update(gripper_rise_m=round(float(raised[2]), 4), opening=robot.opening(arm))
+-    if not lift["ok"]:
+-        return "blocked", f"the vertical lift was blocked: {lift['why']}"
+-    if measured["opening"] <= 0:
+-        return "slip", "the gripper lost contact during the lift"
++    # Wrist rise can exceed object rise when the object shifts between the pads.
++    # Complete the requested lift first, then use a bounded reserve on a retained grasp.
++    requested_rise = lift_m + MOVE_TOLERANCE_M
++    for rise in (requested_rise, requested_rise + LIFT_RESERVE_M):
++        lift = _move_down(robot, arm, tip + [0, 0, rise], closed=True, yaw=yaw)
++        raised = np.asarray(robot_io.arm_state(robot, arm)["measured"]["position"]) - tip
++        measured.update(gripper_rise_m=round(float(raised[2]), 4), opening=robot.opening(arm))
++        if not lift["ok"]:
++            return "blocked", f"the vertical lift was blocked: {lift['why']}"
++        if measured["opening"] <= 0:
++            return "slip", "the gripper lost contact during the lift"
++        if robot.remaining_steps <= 0:
++            break
+     return None, raised
+ 
+ 

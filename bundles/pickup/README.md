@@ -9,6 +9,8 @@ Each directory is a complete, immutable workspace. Transfer its skills, harness 
 | sol-regrasp | f910b59c8ff6 | Sol revision informed by closing-height feedback | 6 |
 | historical-pickup | fa220f061653 | Earlier pickup development from a different starting library, 5/5 pickup practice | 9 |
 
+[Pickup results, learning history and episode logs](../../results/pickup-training/README.md)
+
 ## Run the same evaluation on a Linux server
 
 Use the source root of a RoboDojo installation with Isaac Sim 5.1, valid assets and local embodiment paths. Home used RoboDojo commit f57e1633ffed59761bc8e568cfe7530c4b33381c with a Windows change to the PhysX warning monitor. The RPC server is in the upstream GPT-as-Policy checkout at [8f3d362](https://github.com/anonymous-report-421/GPT-as-Policy/tree/8f3d362b077d8efb77e2a7274d5b2c20e2243846). Set the bridge source to that checkout's root. Use a llama.cpp endpoint serving Qwen3.5-9B-Q8_0.gguf and its mmproj-F16.gguf with alias qwen3.5-9b. Home used llama.cpp b10675 and context 16384. The example selects Vulkan on Linux.

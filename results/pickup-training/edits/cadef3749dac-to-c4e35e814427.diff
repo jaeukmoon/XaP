@@ -1,0 +1,167 @@
+--- a/skills/manipulate.py
++++ b/skills/manipulate.py
+@@ -60,16 +60,155 @@
+     return 0.0
+ 
+ 
++def _hover_colors(rgb):
++    rgb = np.asarray(rgb[..., :3], dtype=float) / 255
++    red, green, blue = np.moveaxis(rgb, -1, 0)
++    return np.stack((0.65 * rgb.mean(axis=-1), 0.5 * (red - green), 0.5 * (green - blue)), axis=-1)
++
++
++def _hover_patch(colors, u, v):
++    """Find a connected head-view surface and its immediate surround from a semantic seed."""
++    height, width = colors.shape[:2]
++    left, right = max(0, round(u) - 48), min(width, round(u) + 49)
++    top, bottom = max(0, round(v) - 48), min(height, round(v) + 49)
++    patch = colors[top:bottom, left:right]
++    border = np.concatenate((patch[0], patch[-1], patch[:, 0], patch[:, -1]))
++    background = np.median(border, axis=0)
++    border_distance = np.linalg.norm(border - background, axis=-1)
++    contrast = max(0.08, np.percentile(border_distance, 60) + 0.035)
++    foreground = np.linalg.norm(patch - background, axis=-1) > contrast
++
++    rows, cols = np.indices(foreground.shape)
++    distance = (cols + left - u) ** 2 + (rows + top - v) ** 2
++    row, col = np.unravel_index(np.argmin(np.where(foreground, distance, np.inf)), foreground.shape)
++    if not foreground[row, col] or distance[row, col] > 14 ** 2:
++        return None
++    # Follow the selected material without crossing strong edges into touching objects.
++    region = np.zeros_like(foreground)
++    region[row, col] = True
++    pending = [(row, col)]
++    while pending:
++        y, x = pending.pop()
++        for ny, nx in ((y - 1, x), (y + 1, x), (y, x - 1), (y, x + 1)):
++            if not (0 <= ny < region.shape[0] and 0 <= nx < region.shape[1]):
++                continue
++            if foreground[ny, nx] and not region[ny, nx]:
++                delta = patch[y, x] - patch[ny, nx]
++                if delta @ delta < 0.20 ** 2:
++                    region[ny, nx] = True
++                    pending.append((ny, nx))
++
++    padded = np.pad(region, 3)
++    surround = np.zeros_like(region)
++    interior = region.copy()
++    h, w = region.shape
++    for dy, dx in ((-3, 0), (3, 0), (0, -3), (0, 3), (-2, -2), (-2, 2), (2, -2), (2, 2)):
++        surround |= padded[3 + dy:3 + dy + h, 3 + dx:3 + dx + w]
++    for dy, dx in ((-1, 0), (1, 0), (0, -1), (0, 1)):
++        interior &= padded[3 + dy:3 + dy + h, 3 + dx:3 + dx + w]
++
++    # Use a fixed pixel grid so a different crop origin cannot change the samples.
++    sample = (region | surround) & ((rows + top) % 2 == 0) & ((cols + left) % 2 == 0)
++    inside = region[sample]
++    if inside.sum() < 6 or (~inside).sum() < 6 or not interior[sample].any():
++        return None
++    pixels = np.column_stack((cols[sample] + left, rows[sample] + top))
++    center = np.median(pixels[inside], axis=0)
++    return pixels, patch[sample], inside, interior[sample], center
++
++
++def _hover_registered_point(robot, wrist, patch, wrist_colors):
++    """Register a head patch to wrist RGB by projecting locally planar surface hypotheses."""
++    pixels, reference, inside, interior, center = patch
++    head_origin, head_axes, head_focal = camera_calibration._camera(robot, "cam_high")
++    wrist_origin, wrist_axes, wrist_focal = camera_calibration._camera(robot, wrist)
++    head_dirs = np.column_stack(((pixels[:, 0] - 320) / head_focal,
++                                 (240 - pixels[:, 1]) / head_focal, -np.ones(len(pixels)))) @ head_axes.T
++    wrist_dirs = head_dirs @ wrist_axes
++    wrist_base = (head_origin - wrist_origin) @ wrist_axes
++    height, width = wrist_colors.shape[:2]
++    distance = np.sum((pixels - center) ** 2, axis=1)
++    center_ray = head_dirs[distance.argmin()]
++
++    def plane(slope_x, slope_y):
++        normal = np.array([-slope_x, -slope_y, 1.0])
++        # Compare tilts at the same height on the central head ray.
++        scale = (center_ray @ normal) / (center_ray[2] * (head_dirs @ normal))
++        return wrist_dirs * scale[:, None]
++
++    def project(z, basis):
++        local = wrist_base + (z - head_origin[2]) * basis
++        depth = -local[:, 2]
++        uv = [320, 240] + local[:, :2] * [wrist_focal, -wrist_focal] / np.maximum(depth[:, None], 1e-6)
++        return uv, (z < head_origin[2]) & (depth >= 0.025) & (depth <= 0.65)
++
++    def agreement(uv, visible):
++        u, v = uv.T
++        visible = visible & (u >= 0) & (u < width - 1) & (v >= 0) & (v < height - 1)
++        u = np.where(visible, u, 0)
++        v = np.where(visible, v, 0)
++        x, y = u.astype(int), v.astype(int)
++        wx, wy = (u - x)[:, None], (v - y)[:, None]
++        upper = (1 - wx) * wrist_colors[y, x] + wx * wrist_colors[y, x + 1]
++        lower = (1 - wx) * wrist_colors[y + 1, x] + wx * wrist_colors[y + 1, x + 1]
++        difference = (1 - wy) * upper + wy * lower - reference
++        support = visible * np.exp(-np.sum(difference ** 2, axis=1) / 0.13 ** 2)
++        # The surround helps resolve depth on untextured surfaces. Weight it less
++        # because it can lie at another height or be occluded in the wrist image.
++        score = 0.72 * support[inside].mean() + 0.28 * support[~inside].mean()
++        return score, support
++
++    heights = wrist_origin[2] + np.arange(-0.55, 0.051, 0.004)
++    slopes = (0.0, -0.25, 0.25)
++    planes = [plane(sx, sy) for sx in slopes for sy in slopes]
++    scores = np.array([[agreement(*project(z, basis))[0] for z in heights] for basis in planes])
++    surface, peak = np.unravel_index(scores.argmax(), scores.shape)
++    z = heights[peak]
++    basis = planes[surface]
++    separated = np.abs(heights - z) >= 0.015
++    if scores[surface, peak] < 0.42 or scores[surface, peak] - scores[:, separated].max() < 0.012:
++        return None
++
++    # Refine along the epipolar line by changing height and across it by a small
++    # image-space registration shift. This leaves a measured two-ray residual.
++    direction = np.median(project(z + 0.001, basis)[0] - project(z - 0.001, basis)[0], axis=0)
++    normal = np.array([-direction[1], direction[0]]) / max(np.linalg.norm(direction), 1e-6)
++    best_score = -np.inf
++    for dz in (0.0, -0.001, 0.001, -0.002, 0.002, -0.003, 0.003):
++        uv, visible = project(z + dz, basis)
++        for offset in (0, -1, 1, -2, 2, -3, 3):
++            moved = uv + offset * normal
++            score, support = agreement(moved, visible)
++            if score > best_score:
++                best_score, best_uv, best_support = score, moved, support
++    eligible = interior & (best_support >= 0.45)
++    if best_support[inside].mean() < 0.40 or not eligible.any():
++        return None
++    landmark = np.argmin(np.where(eligible, distance, np.inf))
++    return pixels[landmark].astype(float).tolist(), best_uv[landmark].tolist()
++
++
+ def _hover_measurement(robot, wrist, target):
+-    head = robot_io._point_at(robot, "cam_high", target)
+-    near = robot_io._point_at(robot, wrist, target)
+-    if not head["ok"] or not near["ok"]:
+-        return {"ok": False, "measured": {}, "why": "; ".join(
+-            view["why"] for view in (head, near) if not view["ok"])}
+-    u, v = head["measured"]["u"], head["measured"]["v"]
+-    result = camera_calibration._triangulate(
+-        robot, "cam_high", u, v, wrist, near["measured"]["u"], near["measured"]["v"])
+-    result["measured"]["head_pixel"] = [u, v]
++    head_camera = "cam_high"
++    images = robot.images()
++    if wrist not in camera_calibration.CAMERAS[1:] or any(
++        camera not in images or images[camera].ndim != 3
++        or images[camera].shape[:2] != (480, 640) or images[camera].shape[2] < 3
++        for camera in (head_camera, wrist)
++    ):
++        return {"ok": False, "measured": {}, "why": "hover measurement needs calibrated head and wrist RGB"}
++    head = robot_io._point_at(robot, head_camera, target)
++    if not head["ok"]:
++        return head
++    patch = _hover_patch(_hover_colors(images[head_camera]), head["measured"]["u"], head["measured"]["v"])
++    if patch is None:
++        return {"ok": False, "measured": {}, "why": "no distinct target surface in the head RGB"}
++    match = _hover_registered_point(robot, wrist, patch, _hover_colors(images[wrist]))
++    if match is None:
++        return {"ok": False, "measured": {}, "why": "no distinct head-to-wrist RGB correspondence at hover"}
++    head_pixel, wrist_pixel = match
++    result = camera_calibration._triangulate(robot, head_camera, *head_pixel, wrist, *wrist_pixel)
++    result["measured"]["head_pixel"] = head_pixel
+     return result
+ 
+ 

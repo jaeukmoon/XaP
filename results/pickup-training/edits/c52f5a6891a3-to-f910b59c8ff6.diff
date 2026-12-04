@@ -1,0 +1,63 @@
+--- a/skills/manipulate.py
++++ b/skills/manipulate.py
+@@ -17,6 +17,7 @@
+ MOVE_TOLERANCE_M = 0.005  # Public move_eef position tolerance.
+ GRIPPER_STEPS = 15  # Measured close duration in the practice traces.
+ PINCH_SEATING_M = 2 * MOVE_TOLERANCE_M
++CLOSING_RISE_M = 2 * MOVE_TOLERANCE_M
+ LIFT_RESERVE_M = 0.05
+ 
+ 
+@@ -480,7 +481,7 @@
+     return center, yaw
+ 
+ 
+-def _grasp_and_lift(robot, arm, point, yaw, lift_m, measured):
++def _grasp_and_lift(robot, arm, point, yaw, lift_m, measured, lift_on_close=False):
+     descent = _move_down(robot, arm, point, closed=False, yaw=yaw)
+     tip = np.asarray(robot_io.arm_state(robot, arm)["measured"]["position"])
+     offset = tip - point
+@@ -493,6 +494,18 @@
+     if robot.remaining_steps <= GRIPPER_STEPS:
+         return "blocked", "too few steps to close and lift"
+ 
++    if lift_on_close:
++        # Start unloading the object from the table while the jaws close.
++        # Keep the measured horizontal wrist position and orientation fixed.
++        wrist, orientation = robot.pose(arm)
++        wrist = np.asarray(wrist).copy()
++        robot.move_eef(arm, (wrist + [0, 0, CLOSING_RISE_M]).tolist(),
++                       quaternion_wxyz=np.asarray(orientation).tolist(), gripper_closed=True)
++        achieved_wrist, _ = robot.pose(arm)
++        measured["rise_during_close_m"] = round(float(achieved_wrist[2] - wrist[2]), 4)
++        if robot.remaining_steps <= GRIPPER_STEPS:
++            return "blocked", "too few steps to settle the close and lift"
++
+     grip = robot.set_gripper(arm, True)
+     opening = robot.opening(arm)
+     measured.update(opening_at_close=opening, opening=opening)
+@@ -501,7 +514,8 @@
+     if not grip["ok"]:
+         return "blocked", f"the gripper could not close: {grip['why']}"
+ 
+-    tip = np.asarray(robot_io.arm_state(robot, arm)["measured"]["position"])
++    if not lift_on_close:
++        tip = np.asarray(robot_io.arm_state(robot, arm)["measured"]["position"])
+     # Wrist rise can exceed object rise when the object shifts between the pads.
+     # Complete the requested lift first, then use a bounded reserve on a retained grasp.
+     requested_rise = lift_m + MOVE_TOLERANCE_M
+@@ -626,11 +640,12 @@
+             grasp_yaw += turn
+ 
+         attempt = {"grasp_yaw_deg": round(float(np.rad2deg(grasp_yaw)), 1)}
+-        outcome, detail = _grasp_and_lift(robot, arm, grasp_point, grasp_yaw, lift_m, attempt)
++        outcome, detail = _grasp_and_lift(robot, arm, grasp_point, grasp_yaw, lift_m, attempt,
++                                          lift_on_close=view_restored)
+         attempts.append({**attempt, "outcome": outcome or "held"})
+         last_point = np.asarray(attempt["contact_point"]) if outcome == "empty" else grasp_point
+         tried.append((last_point, grasp_yaw, outcome))
+-        for key in ("opening_at_close", "opening", "gripper_rise_m"):
++        for key in ("rise_during_close_m", "opening_at_close", "opening", "gripper_rise_m"):
+             measured.pop(key, None)
+         measured.update(attempt)
+         if outcome is None:

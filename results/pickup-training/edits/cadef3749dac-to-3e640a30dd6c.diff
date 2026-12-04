@@ -1,0 +1,197 @@
+--- a/skills/manipulate.py
++++ b/skills/manipulate.py
+@@ -71,6 +71,78 @@
+         robot, "cam_high", u, v, wrist, near["measured"]["u"], near["measured"]["v"])
+     result["measured"]["head_pixel"] = [u, v]
+     return result
++
++
++def _clear_approach(colors):
++    """Check for a continuous RGB surface up to the outside of a candidate edge."""
++    if len(colors) < 4:
++        return False
++    near_edge = np.median(colors[-3:], axis=0)
++    return np.mean(np.linalg.norm(colors - near_edge, axis=1) <= 50) >= 0.8
++
++
++def _alternate_contact(robot, wrist, point, yaw):
++    """Find a nearby RGB strip bounded by two opposed, persistent edges."""
++    spacing = MOVE_TOLERANCE_M / 2
++    along = np.array([np.cos(yaw), np.sin(yaw), 0.0])
++    across = np.array([-along[1], along[0], 0.0])
++    lateral = spacing * np.arange(-28, 29)
++    bands = spacing * np.arange(-12, 13)
++    samples = point + lateral[None, :, None] * along + bands[:, None, None] * across
++
++    origin, axes, focal = camera_calibration._camera(robot, wrist)
++    camera_points = (samples - origin) @ axes
++    depth = -camera_points[:, :, 2]
++    if np.any(depth <= 0):
++        return None
++    u = np.rint(320 + focal * camera_points[:, :, 0] / depth).astype(int)
++    v = np.rint(240 - focal * camera_points[:, :, 1] / depth).astype(int)
++    rgb = robot.images()[wrist]
++    height, width = rgb.shape[:2]
++    if np.any((u < 0) | (u >= width) | (v < 0) | (v >= height)):
++        return None
++
++    rgb = rgb[v, u, :3].astype(float)
++    gradients = rgb[:, 4:] - rgb[:, :-4]
++    edge_positions = lateral[2:-2]
++    best = None
++    best_score = 0.0
++    for row in range(2, len(bands) - 2):
++        # Nearby parallel scans must see the same edge, reducing isolated texture peaks.
++        colors = np.median(rgb[row - 2:row + 3], axis=0)
++        edges = np.median(gradients[row - 2:row + 3], axis=0)
++        strength = np.linalg.norm(edges, axis=1)
++        peaks = np.flatnonzero(
++            (strength[1:-1] >= 45)
++            & (strength[1:-1] > strength[:-2])
++            & (strength[1:-1] >= strength[2:])
++        ) + 1
++        for i, left in enumerate(peaks):
++            for right in peaks[i + 1:]:
++                span = edge_positions[right] - edge_positions[left]
++                if not 0.0075 <= span <= 0.075:
++                    continue
++                center = (edge_positions[left] + edge_positions[right]) / 2
++                distance = np.hypot(center, bands[row])
++                if not 2 * MOVE_TOLERANCE_M <= distance <= 0.04:
++                    continue
++                opposition = -float(edges[left] @ edges[right]) / (strength[left] * strength[right])
++                if opposition < 0.7:
++                    continue
++                left_clear = _clear_approach(colors[:left])
++                right_clear = _clear_approach(colors[right + 5:][::-1])
++                clear_on_both_sides = left_clear and right_clear
++                # A slim rim can admit one finger from outside and the other from its recess.
++                rim_approach = span <= CONTACT_CLEARANCE_M and (left_clear or right_clear)
++                if not (clear_on_both_sides or rim_approach):
++                    continue
++                score = min(strength[left], strength[right]) * opposition / (1 + distance / 0.03 + span / 0.075)
++                if clear_on_both_sides:
++                    score *= 1.4
++                if score > best_score:
++                    best_score = score
++                    best = point + center * along + bands[row] * across, float(span)
++    return best
+ 
+ 
+ def pick_up(robot, target, lift_m=0.10):
+@@ -139,40 +211,87 @@
+     else:
+         return finish(False, f"no reliable observation at hover: {reason}. Check that the target is visible and reachable before retrying.")
+ 
+-    if robot.remaining_steps <= GRIPPER_STEPS:
+-        return finish(False, "too few steps to descend and lift; use a fresh episode")
+-    descent = _move_down(robot, arm, point, closed=False, yaw=grasp_yaw)
+-    tip = np.asarray(robot_io.arm_state(robot, arm)["measured"]["position"])
+-    offset = tip - point
+-    measured["contact_point"] = tip.tolist()
+-    if not descent["ok"] and not (
+-        np.linalg.norm(offset[:2]) <= 2 * MOVE_TOLERANCE_M
+-        and 0 <= offset[2] <= CONTACT_CLEARANCE_M
+-    ):
+-        return finish(False, f"descent stopped outside grasp range: {descent['why']}")
+-    if robot.remaining_steps <= GRIPPER_STEPS:
+-        return finish(False, "too few steps to close and lift; use a fresh episode")
+-
+-    grip = robot.set_gripper(arm, True)
+-    measured["opening"] = robot.opening(arm)
+-    if not grip["ok"] or measured["opening"] <= 0:
+-        return finish(False, "the gripper closed empty or could not close; try a clearer view of the graspable part")
+-    tip = np.asarray(robot_io.arm_state(robot, arm)["measured"]["position"])
+-    lift = _move_down(robot, arm, tip + [0, 0, lift_m + MOVE_TOLERANCE_M], closed=True, yaw=grasp_yaw)
+-    raised = np.asarray(robot_io.arm_state(robot, arm)["measured"]["position"]) - tip
+-    measured.update(gripper_rise_m=round(float(raised[2]), 4), opening=robot.opening(arm))
+-    if not lift["ok"]:
+-        return finish(False, f"the vertical lift was blocked: {lift['why']}")
+-    if measured["opening"] <= 0:
+-        return finish(False, "the gripper lost the object during the lift; reobserve it before retrying")
++    reference_point = point
++    for corrective_attempt in (False, True):
++        if robot.remaining_steps <= GRIPPER_STEPS:
++            return finish(False, "too few steps to descend and lift; use a fresh episode")
++        descent = _move_down(robot, arm, point, closed=False, yaw=grasp_yaw)
++        tip = np.asarray(robot_io.arm_state(robot, arm)["measured"]["position"])
++        offset = tip - point
++        measured["contact_point"] = tip.tolist()
++        lateral_error = np.linalg.norm(offset[:2])
++        stopped_height = None
++        if not descent["ok"] and not (
++            lateral_error <= 2 * MOVE_TOLERANCE_M and 0 <= offset[2] <= CONTACT_CLEARANCE_M
++        ):
++            reason = f"descent stopped outside grasp range: {descent['why']}"
++            if lateral_error > 2 * MOVE_TOLERANCE_M or not CONTACT_CLEARANCE_M < offset[2] <= HOVER_ADJUSTMENT_M:
++                return finish(False, reason)
++            stopped_height = tip[2]
++        else:
++            if robot.remaining_steps <= GRIPPER_STEPS:
++                return finish(False, "too few steps to close and lift; use a fresh episode")
++            grip = robot.set_gripper(arm, True)
++            measured["opening"] = robot.opening(arm)
++            reason = "the gripper closed empty or could not close; try a clearer view of the graspable part"
++            if not grip["ok"]:
++                return finish(False, reason)
++            if measured["opening"] > 0:
++                tip = np.asarray(robot_io.arm_state(robot, arm)["measured"]["position"])
++                lift = _move_down(robot, arm, tip + [0, 0, lift_m + MOVE_TOLERANCE_M], closed=True, yaw=grasp_yaw)
++                raised = np.asarray(robot_io.arm_state(robot, arm)["measured"]["position"]) - tip
++                measured.update(gripper_rise_m=round(float(raised[2]), 4), opening=robot.opening(arm))
++                if not lift["ok"]:
++                    return finish(False, f"the vertical lift was blocked: {lift['why']}")
++                if measured["opening"] > 0:
++                    break
++                reason = "the gripper lost the object during the lift; reobserve it before retrying"
++
++        if corrective_attempt or robot.remaining_steps <= 3 * GRIPPER_STEPS:
++            return finish(False, reason)
++        tip = np.asarray(robot_io.arm_state(robot, arm)["measured"]["position"])
++        # Reopen above the failed contact and measure again because the target may have moved.
++        hover = tip.copy()
++        hover[2] = max(tip[2], point[2] + HOVER_CLEARANCE_M - HOVER_ADJUSTMENT_M)
++        _move_down(robot, arm, hover, closed=False, yaw=grasp_yaw)
++        if robot.opening(arm) < 0.5:
++            return finish(False, reason)
++        retry = _hover_measurement(robot, wrist, visual_target)
++        if not retry["ok"]:
++            return finish(False, reason)
++        observed = np.asarray(retry["measured"]["point"])
++        tip = np.asarray(robot_io.arm_state(robot, arm)["measured"]["position"])
++        if np.linalg.norm(observed - point) > HOVER_ADJUSTMENT_M or tip[2] - observed[2] < HOVER_ADJUSTMENT_M:
++            return finish(False, reason)
++
++        alternate = _alternate_contact(robot, wrist, observed, grasp_yaw)
++        if alternate is None:
++            return finish(False, reason)
++        adjusted, span = alternate
++        if np.linalg.norm(adjusted[:2] - point[:2]) < 2 * MOVE_TOLERANCE_M:
++            return finish(False, reason)
++        if stopped_height is not None:
++            adjusted[2] = max(adjusted[2], stopped_height - MOVE_TOLERANCE_M)
++        if robot.remaining_steps <= 2 * GRIPPER_STEPS:
++            return finish(False, reason)
++        aligned = _move_down(robot, arm, [*adjusted[:2], tip[2]], closed=False, yaw=grasp_yaw)
++        if not aligned["ok"]:
++            return finish(False, reason)
++        measured.pop("opening", None)
++        measured.pop("gripper_rise_m", None)
++        measured.update(
++            correction_offset_m=(adjusted - point).round(4).tolist(),
++            correction_span_m=round(span, 4),
++        )
++        point, reference_point, fresh = adjusted, observed, retry
+ 
+     after = robot_io._point_at(robot, "cam_high", visual_target)
+     if not after["ok"]:
+         return finish(False, "lift motion completed but the head view could not confirm the target moved; inspect before retrying")
+     before_pixel = np.asarray(fresh["measured"]["head_pixel"])
+     after_pixel = np.array([after["measured"]["u"], after["measured"]["v"]])
+-    start = camera_calibration._world_to_pixel(robot, "cam_high", *point)
+-    end = camera_calibration._world_to_pixel(robot, "cam_high", *(point + raised))
++    start = camera_calibration._world_to_pixel(robot, "cam_high", *reference_point)
++    end = camera_calibration._world_to_pixel(robot, "cam_high", *(reference_point + raised))
+     if start["ok"] and end["ok"]:
+         shift = np.array([end["measured"][axis] - start["measured"][axis] for axis in ("u", "v")])
+         observed = after_pixel - before_pixel

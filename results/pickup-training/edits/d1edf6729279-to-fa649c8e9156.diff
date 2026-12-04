@@ -1,0 +1,181 @@
+--- a/skills/manipulate.py
++++ b/skills/manipulate.py
+@@ -16,7 +16,7 @@
+ CONTACT_CLEARANCE_M = 0.02
+ MOVE_TOLERANCE_M = 0.005  # Public move_eef position tolerance.
+ GRIPPER_STEPS = 15  # Measured close duration in the practice traces.
+-REGRASP_DEPTH_M = 0.02
++PINCH_SEATING_M = 2 * MOVE_TOLERANCE_M
+ 
+ 
+ def _move_down(robot, arm, point, closed, yaw=0.0):
+@@ -350,6 +350,75 @@
+     result["measured"]["head_pixel"] = head_pixel
+     return result
+ 
++
++
++def _opposed_pinch(robot, wrist, point, tried):
++    """Find a supported cross-section with room for both pads in wrist RGB."""
++    rgb = robot.images()[wrist]
++    origin, axes, focal = camera_calibration._camera(robot, wrist)
++    pitch = MOVE_TOLERANCE_M / 2
++    side = np.arange(-30, 31)
++    gx, gy = np.meshgrid(side, side)
++    grid = np.stack((gx, gy, np.zeros_like(gx)), axis=-1) * pitch + point
++    local = (grid - origin) @ axes
++    depth = -local[..., 2]
++    u = np.rint(320 + focal * local[..., 0] / np.maximum(depth, 1e-6))
++    v = np.rint(240 - focal * local[..., 1] / np.maximum(depth, 1e-6))
++    h, w = rgb.shape[:2]
++    visible = (depth > 0) & (u >= 0) & (u < w) & (v >= 0) & (v < h)
++    colors = _hover_chroma(rgb[v.clip(0, h - 1).astype(int), u.clip(0, w - 1).astype(int)])
++    near = visible & (gx * gx + gy * gy <= 9)
++    if not near.any():
++        return None
++    core = colors[near]
++    material = np.median(core[core[:, 3] >= np.median(core[:, 3])], axis=0)
++    foreground = visible & (_hover_material_support(colors, material) > 0.35)
++    distance = gx * gx + gy * gy
++    seed = np.unravel_index(np.argmin(np.where(foreground, distance, np.inf)), foreground.shape)
++    if not foreground[seed] or distance[seed] > 16:
++        return None
++    region = _hover_component(foreground, seed)
++
++    # Require opposed boundaries on neighbouring lines so a corner or isolated
++    # patch of color cannot be selected solely because its chord is short.
++    centers = np.argwhere(region & (distance <= 18 ** 2))
++    offsets = np.arange(-18, 19)
++    lanes = np.array([-2, 0, 2])
++    options = []
++    for yaw in np.deg2rad(np.arange(-90, 90, 15)):
++        axis = np.array([np.sin(yaw), np.cos(yaw)])
++        cross = np.array([axis[1], -axis[0]])
++        span = np.rint(offsets[None, :, None] * axis + lanes[:, None, None] * cross).astype(int)
++        samples = centers[:, None, None, :] + span
++        in_grid = (samples >= 0).all(axis=-1) & (samples < len(side)).all(axis=-1)
++        rows, cols = samples.clip(0, len(side) - 1).transpose(3, 0, 1, 2)
++        supported = region[rows, cols]
++        mid = len(offsets) // 2
++        left = np.argmax(~supported[:, :, mid::-1], axis=-1)
++        right = np.argmax(~supported[:, :, mid:], axis=-1)
++        valid = (np.minimum(left, right).min(axis=1) >= 2) & (np.maximum(left, right).max(axis=1) <= mid - 3)
++        valid &= (np.ptp(left, axis=1) <= 3) & (np.ptp(right, axis=1) <= 3)
++        valid &= (np.abs(left - right).max(axis=1) <= 4)
++        # Leave room past both contacts for the pads, and reject off-frame edges.
++        margin = 3
++        outer = ((offsets < -left[..., None]) & (offsets >= -left[..., None] - margin)
++                 | (offsets > right[..., None]) & (offsets <= right[..., None] + margin))
++        valid &= ((~supported & visible[rows, cols] & in_grid) | ~outer).all(axis=(1, 2))
++        row, col = centers.T
++        points = grid[row, col]
++        for last_point, last_yaw in tried:
++            angle = abs((yaw - last_yaw + np.pi / 2) % np.pi - np.pi / 2)
++            if angle < np.deg2rad(30):
++                valid &= np.linalg.norm(points[:, :2] - last_point[:2], axis=1) > 3 * MOVE_TOLERANCE_M
++        width = (left + right).mean(axis=1)
++        score = 0.6 * width + np.sqrt(distance[row, col]) + np.abs(left - right).mean(axis=1)
++        if valid.any():
++            best = np.argmin(np.where(valid, score, np.inf))
++            options.append((score[best], points[best], float(yaw)))
++    if not options:
++        return None
++    _, center, yaw = min(options, key=lambda option: option[0])
++    return center, yaw
+ 
+ 
+ def _grasp_and_lift(robot, arm, point, yaw, lift_m, measured):
+@@ -451,40 +520,47 @@
+         return finish(False, f"no reliable observation at hover: {reason}. Check that the target is visible and reachable before retrying.")
+ 
+     attempts = measured["grasp_attempts"] = []
+-    lowered = reoriented = False
+-    for _ in range(3):
++    tried = []
++    for trial in range(3):
+         if robot.remaining_steps <= GRIPPER_STEPS:
+             return finish(False, "too few steps to descend and lift")
+-        grasp_point = point - [0, 0, REGRASP_DEPTH_M] if lowered else point
++        plan = _opposed_pinch(robot, wrist, point, tried)
++        if plan is None:
++            if tried:
++                return finish(False, f"{detail}; no distinct opposed grasp was visible at recovery hover")
++            grasp_point = point
++        else:
++            center, yaw = plan
++            # Choose the equivalent jaw orientation closest to the current wrist yaw.
++            turn = (yaw - grasp_yaw + np.pi / 2) % np.pi - np.pi / 2
++            tip = np.asarray(robot_io.arm_state(robot, arm)["measured"]["position"])
++            grasp_point = center - [0, 0, PINCH_SEATING_M]
++            if tip[2] - center[2] < HOVER_ADJUSTMENT_M:
++                return finish(False, "the wrist is too close to the target to align both pads")
++            if abs(turn) > 1e-6 or np.linalg.norm(tip[:2] - center[:2]) > MOVE_TOLERANCE_M:
++                aligned = _move_down(robot, arm, [*center[:2], tip[2]], closed=False, yaw=grasp_yaw + turn)
++                if not aligned["ok"]:
++                    return finish(False, f"could not align the pads above the grasp: {aligned['why']}")
++                grasp_yaw += turn
++
+         attempt = {"grasp_yaw_deg": round(float(np.rad2deg(grasp_yaw)), 1)}
+         outcome, detail = _grasp_and_lift(robot, arm, grasp_point, grasp_yaw, lift_m, attempt)
+         attempts.append({**attempt, "outcome": outcome or "held"})
++        tried.append((grasp_point, grasp_yaw))
+         for key in ("opening_at_close", "opening", "gripper_rise_m"):
+             measured.pop(key, None)
+         measured.update(attempt)
+         if outcome is None:
+             raised = detail
+             break
+-        if outcome == "blocked" or robot.remaining_steps <= 2 * GRIPPER_STEPS:
++        if outcome == "blocked" or trial == 2 or robot.remaining_steps <= 2 * GRIPPER_STEPS:
+             return finish(False, detail)
+-        if outcome == "descent":
+-            stopped = np.asarray(attempt["contact_point"]) - point
+-            if not lowered or np.linalg.norm(stopped[:2]) > 2 * MOVE_TOLERANCE_M or stopped[2] > CONTACT_CLEARANCE_M:
+-                return finish(False, detail)
+-
+-        if outcome == "empty" and not lowered:
+-            # Lower the pads past the visible landmark while keeping the same approach.
+-            opened = robot.set_gripper(arm, False)
+-            if not opened["ok"] or robot.opening(arm) < 0.5:
+-                return finish(False, "the gripper did not reopen after closing empty")
+-            lowered = True
+-            continue
+-        if reoriented:
+-            return finish(False, detail)
+-
+-        # Contact was lost under load or a lower closure also missed. Get a fresh
+-        # view before changing the pinch direction because the target may have moved.
+-        hover = _move_down(robot, arm, point + [0, 0, HOVER_CLEARANCE_M], closed=False, yaw=grasp_yaw)
++
++        # Both an empty closure and a slip can move the target. Retract above the
++        # measured pads before selecting a different cross-section from a fresh view.
++        tip = np.asarray(robot_io.arm_state(robot, arm)["measured"]["position"])
++        hover_height = max(tip[2], point[2] + HOVER_CLEARANCE_M)
++        hover = _move_down(robot, arm, [*tip[:2], hover_height], closed=False, yaw=grasp_yaw)
+         tip = np.asarray(robot_io.arm_state(robot, arm)["measured"]["position"])
+         if tip[2] - point[2] < HOVER_ADJUSTMENT_M or robot.opening(arm) < 0.5:
+             return finish(False, f"{detail}; could not reach an open recovery hover: {hover['why']}")
+@@ -492,21 +568,10 @@
+         if not recovery["ok"]:
+             return finish(False, f"{detail}; could not reobserve at hover: {recovery['why']}")
+         updated = np.asarray(recovery["measured"]["point"])
+-        if np.linalg.norm(updated - point) > HOVER_CLEARANCE_M or tip[2] - updated[2] < HOVER_ADJUSTMENT_M:
++        if np.linalg.norm(updated - coarse) > HOVER_CLEARANCE_M or tip[2] - updated[2] < HOVER_ADJUSTMENT_M:
+             return finish(False, f"{detail}; the refreshed grasp point is outside recovery range")
+-
+-        new_yaw = _cross_body_yaw(robot, wrist, target, float(updated[2]))
+-        angle_change = (new_yaw - grasp_yaw + np.pi / 2) % np.pi - np.pi / 2
+-        if abs(angle_change) < np.deg2rad(15):
+-            new_yaw = grasp_yaw + (np.pi / 2 if grasp_yaw <= 0 else -np.pi / 2)
+-        aligned = _move_down(robot, arm, [*updated[:2], tip[2]], closed=False, yaw=new_yaw)
+-        if not aligned["ok"]:
+-            return finish(False, f"{detail}; the alternate grasp direction was blocked: {aligned['why']}")
+-        fresh, point, grasp_yaw = recovery, updated, new_yaw
++        fresh, point = recovery, updated
+         measured.update(hover_point=point.tolist(), ray_gap_m=fresh["measured"]["ray_gap_m"])
+-        reoriented = True
+-    else:
+-        return finish(False, detail)
+ 
+     after = robot_io._point_at(robot, "cam_high", visual_target)
+     if not after["ok"]:
