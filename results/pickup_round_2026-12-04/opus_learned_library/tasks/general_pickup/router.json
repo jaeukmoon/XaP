@@ -1,0 +1,6 @@
+{
+  "note": "One step: pick up the named thing with manipulate.pick_up(target=..., lift_m=...), lift_m in metres as the task says. pick_up has no arm argument; it chooses the arm, tries two jaw directions itself and sends the arm home after a failure. When it fails, call it again with a shorter description of the same thing (colour and noun).",
+  "tools": {
+    "manipulate.pick_up": {"skill": "manipulate.pick_up"}
+  }
+}

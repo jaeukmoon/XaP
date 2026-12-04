@@ -32,6 +32,54 @@ content. `HANDOFF.md` holds procedures; this file holds what happened and what w
 
 ## Log (newest first)
 
+### 2026-12-04 19:35 KST, Home Windows DESKTOP-IJSE4FQ
+
+**Plan-first routing, pre-provided skills, Opus learning with simulator tries (branch step-router-outside-skills).**
+
+Work folder `C:/Users/tube1/Desktop/Github/robodojo-step-router` (git worktree, branch from main 4753fa0),
+kept apart from the Sol campaign's uncommitted files on `sol-simulator-pickup-learning`. Its `runs/` is a
+junction to `D:/RoboDojoExperiments/step_router_runs`: the C drive ran out of space (0 MB free) at about
+19:20 and several episodes before that failed with MemoryError, closed RPC or a start-up hang. A dustbin
+episode writes about 0.9 GB under `native/`.
+
+- User decisions: bring in the pre-provided skills of GaP (MORSL) and PyRUA-Lean rewritten for camera-only
+  sensing, general tools only, no per-task programs; tool-count limit lifted; the router divides the task
+  into steps first and the skills of a step are chosen when that step comes; skill results and their
+  advice text may be fed back, grader information may not.
+- Runtime (`src/rsl/native/plan.py`, `program.py`): first reply is a numbered plan without code; the
+  runtime names one step per turn, ticks it by the result of its own skills, gives a step three tries
+  (a `REPEAT:` step ends after two misses in a row), ends the episode when the list is done. Programs
+  can no longer call done or give_up. At most four skill calls per program. A reply cut off at the token
+  limit is retried with a request for a short one and a repeat penalty. A test checks that nothing from
+  the success check reaches the router. After the router stops, the robot holds still to the deadline so
+  the native score is valid. A gripper keeps its last command (before, an arm that was not being moved
+  was commanded to its measured opening, which stops squeezing a held object).
+- `seeds/provided-skills` (11 router tools): `measure.locate`, `manipulate.pick_up` (jaws turned across
+  the long side, from two ends pointed at by the vision model), `place_on`, `put_in`, `home`,
+  `check.holding`, `check.placed`, plus the four basic tools. 14 of the 33 public GaP skills were
+  rewritten, 19 could not be (point clouds, cables, feature mating); no general handover exists in either
+  source. Mapping: `docs/outside_skills_port.md`.
+- Fake-table probe, one step per turn before the plan was added: 38/40 and 33/40 against 36/40 for
+  whole-task programs on the first split. The probe has only short tasks and cannot rank turn schemes.
+- Dustbin (test task, evaluation only), Qwen3.5-9B, seed 0, 700 steps, no learning, layouts 2-4:
+  0/3 success, score 0, all valid attempts (10-12 skill calls each), no cut-off reply. Plans were right
+  (one step per bottle, pick_up then put_in). One successful pick in three episodes, no successful put.
+  Failures: arm cannot reach above the bottle or a view of it; dustbin not located while holding.
+- Pickup, same seed, no learning: 2/5 before practice (layouts 10-14) and 1/5 practice (0-4). The
+  task-naive seed had scored 0/10 on 2026-12-03.
+- Opus learning round (`runs/provided_skills/pickup_round_1`), with `tools/try_skill.py` (a fixed program
+  in the simulator, at most 8 tries per review; started through subprocess with the prompt on stdin, the
+  headless session may run that one command). Opus used all 8 tries and rewrote `pick_up` (wrist re-aim
+  while hovering, grasp 0.03 m lower, two jaw directions, arm home after a failure, pull-in lift). Its
+  tries: success on layouts 0, 1 (earlier version) and 4; the final version failed on layout 1.
+  Gate, layouts 6-9 (5 invalid): 0/4 before, 0/4 after, accepted as 0 vs 0. After the change every gate
+  episode spent all 200 steps inside one pick_up call, so the record shows nothing of what happened.
+- Dustbin after the pickup learning, layouts 0, 1, 3: 0/3, score 0, no successful pick. Layout 3 is the
+  only one scored on both sides so far (one pick before, none after). The other episodes were lost to
+  the full disk and are being rerun.
+- Open: the gate accepts no-gain proposals; four gate episodes cannot show a gain; a skill call that
+  never returns leaves no inner trace; simulator start-up hangs recur in clusters, cause unknown.
+
 ### 2026-12-04 00:40 KST, Home Windows DESKTOP-IJSE4FQ
 
 **First learning round on general_pickup (Qwen router, Opus reviewer): success stayed 0; grasps appeared.**
