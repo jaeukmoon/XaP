@@ -71,6 +71,21 @@ def test_gripper_and_episode_end():
     assert robot.ended and not robot.success and robot.step_id == 10
 
 
+def test_gripper_keeps_its_last_command_while_the_other_arm_moves():
+    rpc = FakeRPC()
+    robot = Robot(rpc, "e1")
+    robot.set_gripper("left", closed=True, steps=2)
+    rpc.opening[0] = 0.4                                   # the jaws stopped on something
+    robot.obs = robot._observe()
+    robot.move_eef("right", [0.2, 0.0, 0.94])
+    robot.hold(2)
+    assert rpc.target["left"]["gripper_closed"] is True and rpc.target["left"]["gripper_opening"] == 0.0
+    assert rpc.target["right"]["gripper_opening"] == 1.0   # never commanded: it follows what is measured
+    robot.set_gripper("left", closed=False, steps=1)
+    robot.hold(1)
+    assert rpc.target["left"]["gripper_closed"] is False and rpc.target["left"]["gripper_opening"] == 1.0
+
+
 def test_episode_loop_runs_skills_and_reports_native_success(workspace, tmp_path):
     router = ScriptedRouter([
         {"tool": "motion.no_such_skill", "args": {}},

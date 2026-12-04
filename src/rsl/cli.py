@@ -102,7 +102,8 @@ def main(argv=None):
         split = splits.load_split(config["split"])
         backend = _backend(config)
         if args.command == "learn":
-            reviewers = [CommandReviewer(r["name"], r["command"], r.get("timeout_s", 3600)) for r in config["reviewers"]]
+            reviewers = [CommandReviewer(r["name"], r["command"], r.get("timeout_s", 3600), r.get("instructions", ""))
+                         for r in config["reviewers"]]
             gate = config.get("gate", {})
             library = learn(split, config["seed_library"], config["run_dir"], backend, reviewers,
                             config["iterations"], gate.get("max_task_drop", 1), gate.get("require_gain", False),

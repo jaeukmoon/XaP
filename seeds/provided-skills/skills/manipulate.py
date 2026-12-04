@@ -20,6 +20,7 @@ RELEASE_IN_M = 0.10   # open this far above a container's rim (GaP transport_des
 NEAR_M = 0.02         # a descent may stop on the object or the table
 AIM_M = 0.03          # closing farther than this from the located point grabs nothing (GaP verify_reach)
 EMPTY_OPENING = 0.01  # jaws at their mechanical stop hold nothing (GaP verify_grip); measured 0.0 when empty
+OPEN_OPENING = 0.9   # an open gripper reads 1.0; a closed one holding a wide bottle read 0.6
 ROUND_M = 0.04        # ends closer than this: the thing has no long side, any jaw direction will do
 # Wrist positions read from the arm state at the start of an episode, where no arm hides the table.
 HOME = {"left": [-0.2995, -0.3523, 0.9215], "right": [0.3005, -0.3523, 0.9215]}
@@ -44,7 +45,7 @@ def _grasp_point(robot, arm):
 
 
 def _holding_arm(robot):
-    held = [arm for arm in ("left", "right") if EMPTY_OPENING < robot.opening(arm) < 0.8]
+    held = [arm for arm in ("left", "right") if EMPTY_OPENING < robot.opening(arm) < OPEN_OPENING]
     return held[0] if len(held) == 1 else None
 
 
@@ -91,7 +92,7 @@ def pick_up(robot, target, lift_m=0.10, yaw_deg=None):
     else:
         return {"ok": False, "measured": measured, "why": f"the {arm} arm cannot reach above {target}: {above['why']}"}
     measured["yaw_deg"] = round(yaw, 1)
-    if robot.opening(arm) < 0.8:
+    if robot.opening(arm) < OPEN_OPENING:
         robot.set_gripper(arm, False)
     _go(robot, arm, [x, y, z], wxyz, tolerance_m=NEAR_M)       # stopping early on the thing or the table is expected
     at = _grasp_point(robot, arm)
@@ -157,6 +158,6 @@ def home(robot, arm):
     """Move one arm back to where it started, out of the head camera's view of the table; it keeps what it holds. measured: position."""
     if arm not in HOME:
         return {"ok": False, "measured": {}, "why": "select left or right"}
-    holding = EMPTY_OPENING < robot.opening(arm) < 0.8
+    holding = EMPTY_OPENING < robot.opening(arm) < OPEN_OPENING
     return robot.move_eef(arm, HOME[arm], quaternion_wxyz=robot_io.POINTING["forward"],
                           gripper_closed=True if holding else None, tolerance_m=0.01)

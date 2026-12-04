@@ -9,8 +9,12 @@ import subprocess
 from .library import MAX_HARNESS_CHARS
 
 PROMPT = """You are improving a robot skill library that a SMALL router model uses on RoboDojo tasks.
-Each turn the router writes a few lines of Python for the NEXT STEP only (at most four skill calls), sees
-the results and a new image, then writes the step after it. The skills do the motion.
+The router first writes a numbered plan of sub-goals, without code. Then, for the one step the runtime
+names, it writes a few lines of Python (at most four skill calls), sees the results and a new image, and
+gets the next step when the skills of this one reported ok. The skills do the motion. A skill reaches the
+robot through `robot.pose(arm)`, `robot.opening(arm)`, `robot.images()`, `robot.png(camera)`,
+`robot.move_eef(arm, position, quaternion_wxyz=, gripper_closed=, tolerance_m=)`,
+`robot.set_gripper(arm, closed)`, `robot.hold(steps)` and `robot.vlm(prompt, png)`.
 Your working directory is a copy of the library:
   harness/*.md   shared instructions for every task (keep them short and general)
   skills/*.py    shared skills on the AMP robot API; every skill returns {{'ok': bool, 'measured': dict, 'why': str}}
@@ -66,13 +70,16 @@ def write_packet(path, iteration, results_table, failures, *, practice_cases=Non
 class CommandReviewer:
     """Runs a headless coding-agent CLI in the proposal directory with the prompt on stdin."""
 
-    def __init__(self, name, command, timeout_s=3600):
+    def __init__(self, name, command, timeout_s=3600, instructions=""):
         self.name = name
         self.command = list(command)
         self.timeout_s = timeout_s
+        self.instructions = instructions   # e.g. how this reviewer may try its skills in the simulator
 
     def propose(self, workdir, packet, train):
         prompt = PROMPT.format(train=", ".join(train), packet=packet, max_harness=MAX_HARNESS_CHARS)
+        if self.instructions:
+            prompt += "\n" + self.instructions.strip() + "\n"
         log = Path(workdir).parent / f"{self.name}.log"
         with log.open("w", encoding="utf-8") as stream:
             completed = subprocess.run(self.command, input=prompt, text=True, encoding="utf-8", cwd=workdir,

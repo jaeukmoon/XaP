@@ -124,7 +124,7 @@ class NativeBackend:
         import time
         from .library import version
         from .native.program import require_observation_protocol, run_episode
-        from .native.robot import Robot
+        from .native.robot import EpisodeEnded, Robot
         from .native.sim import Simulator
         observation_protocol = require_observation_protocol(workspace)
         output = Path(output)
@@ -163,6 +163,14 @@ class NativeBackend:
                 try:
                     summary = run_episode(robot, workspace, task, router, output / "router.jsonl",
                                           self.max_calls, self.camera)
+                    if not robot.ended:
+                        # The router has stopped, but the benchmark judges the scene up to its deadline; an
+                        # episode closed early is recorded as incomplete and counts for nothing. Stand still.
+                        try:
+                            robot.hold(robot.remaining_steps)
+                        except EpisodeEnded:
+                            pass
+                        summary.update(steps=robot.step_id, success=robot.success, held_to_deadline=True)
                     if not robot.ended:
                         sim.finish("router_stopped", robot.step_id)
                 except Exception:

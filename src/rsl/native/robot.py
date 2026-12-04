@@ -22,6 +22,7 @@ class Robot:
         self._rpc, self.episode_id, self.step_id = rpc, episode_id, step_id
         self.vlm = vlm  # optional callable(prompt, png_bytes) -> text, for perception skills
         self.ended = self.success = False
+        self._commanded = {}  # arm -> True (closed) or False (open), once a skill has commanded its gripper
         self.obs = self._observe()
 
     def _request(self, op, **kwargs):
@@ -67,9 +68,19 @@ class Robot:
         for arm in ARMS:
             position, quaternion = self.pose(arm)
             opening = self.opening(arm)
+            # A gripper keeps the last command it was given. Commanding the measured opening instead would
+            # stop squeezing a held object as soon as that arm is not the one being moved.
+            closed = self._commanded.get(arm)
+            if closed is None:
+                closed, opening = bool(opening < 0.5), opening
+            else:
+                opening = 0.0 if closed else 1.0
             target = dict(position=position.tolist(), quaternion_wxyz=quaternion.tolist(),
-                          gripper_closed=bool(opening < 0.5), gripper_opening=opening)
-            target.update(overrides.get(arm, {}))
+                          gripper_closed=closed, gripper_opening=opening)
+            override = overrides.get(arm, {})
+            if "gripper_closed" in override:
+                self._commanded[arm] = bool(override["gripper_closed"])
+            target.update(override)
             targets[arm] = target
         return targets
 

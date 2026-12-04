@@ -11,8 +11,8 @@ def holding(robot, arm):
     if arm not in ("left", "right"):
         return {"ok": False, "measured": {}, "why": "select left or right"}
     opening = round(robot.opening(arm), 3)
-    held = manipulate.EMPTY_OPENING < opening < 0.8
-    why = "the jaws stopped on something" if held else ("the gripper is open" if opening >= 0.8 else
+    held = manipulate.EMPTY_OPENING < opening < manipulate.OPEN_OPENING
+    why = "the jaws stopped on something" if held else ("the gripper is open" if opening >= manipulate.OPEN_OPENING else
                                                          "the jaws closed fully: nothing is held")
     return {"ok": True, "measured": {"holding": held, "opening": opening}, "why": why}
 
