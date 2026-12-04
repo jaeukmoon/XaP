@@ -132,18 +132,17 @@ def test_skills_must_use_only_the_public_robot_api(seed):
     assert "_helper" not in problems                     # module-private helpers of other skills are fine
 
 
-def test_static_check_limits_router_tools_and_harness_size(tmp_path):
-    from rsl.library import MAX_HARNESS_CHARS, MAX_ROUTER_TOOLS, router_tools
+def test_static_check_counts_router_tools_and_limits_harness_size(tmp_path):
+    from rsl.library import MAX_HARNESS_CHARS, router_tools
 
     library = Path(shutil.copytree(ROOT / "seeds/task-naive", tmp_path / "library"))
-    assert check(library, SPLIT.train, SPLIT.test) == [] and len(router_tools(library)) == 5
+    seed_tools = len(router_tools(library))
+    assert check(library, SPLIT.train, SPLIT.test) == []
     extra = "".join(f"def tool_{i}(robot):\n    return {{'ok': True, 'measured': {{}}, 'why': ''}}\n\n\n"
-                    for i in range(MAX_ROUTER_TOOLS - 5))
+                    for i in range(40))
     block = "def _block(robot):\n    return 1\n\n\ndef helper(value):\n    return value\n"
     (library / "skills" / "more.py").write_text(extra + block)
-    assert check(library, SPLIT.train, SPLIT.test) == [] and len(router_tools(library)) == MAX_ROUTER_TOOLS
-    (library / "skills" / "one_more.py").write_text("def another(robot):\n    return {}\n")
-    assert f"the router would see {MAX_ROUTER_TOOLS + 1} tools" in " | ".join(check(library, SPLIT.train, SPLIT.test))
-    (library / "skills" / "one_more.py").unlink()
+    assert check(library, SPLIT.train, SPLIT.test) == []          # the number of tools is not limited
+    assert len(router_tools(library)) == seed_tools + 40           # hidden blocks and helpers are not tools
     (library / "harness" / "LESSONS.md").write_text("x" * MAX_HARNESS_CHARS)
     assert "every router turn reads all of it" in " | ".join(check(library, SPLIT.train, SPLIT.test))

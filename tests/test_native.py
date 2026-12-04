@@ -106,9 +106,14 @@ def test_task_profile_limits_tools(workspace):
 
 
 def test_parse_call_png_and_corpus_seed():
-    assert parse_call('<think>{"tool":"x"}</think> sure: {"tool": "done", "args": {"answer": "ok"}}') == \
-        {"tool": "done", "args": {"answer": "ok"}}
+    assert parse_call('<think>{"tool":"x"}</think> sure: {"tool": "give_up", "args": {"reason": "ok"}}') == \
+        {"tool": "give_up", "args": {"reason": "ok"}}
     assert parse_call("no json here") is None
+    listed = "Here is the plan.\n1. pick up the cup\n2) REPEAT: put a bottle in the bin\n- not a step\n"
+    steps = [{"text": "pick up the cup", "repeat": False}, {"text": "put a bottle in the bin", "repeat": True}]
+    assert parse_call(listed) == parse_call(listed, "plan") == {"tool": "plan", "args": {"items": steps}}
+    both = listed + "```python\na = 1\n```"
+    assert parse_call(both, "plan")["tool"] == "plan" and parse_call(both, "program")["tool"] == "run_program"
     assert parse_call("Plan.\n```python\na = 1\n```") == {"tool": "run_program", "args": {"code": "a = 1\n"}}
     assert parse_call("```python\na\n```\n```python\nb\n```") is None
     png = png_bytes(np.full((3, 5, 3), 200, np.uint8))
@@ -137,14 +142,69 @@ def test_conditional_cell_records_only_dispatched_skills_at_episode_end(workspac
     assert "executed_skills" not in turn["result"]
 
 
-def test_done_is_refused_until_a_tool_has_run(workspace, tmp_path):
-    done = parse_call("```python\ndone('finished')\n```")
-    lift = parse_call("```python\nmotion.move_arm_by(arm='right', dz=0.02)\n```")
+class Listening(ScriptedRouter):
+    """A scripted router that keeps what the loop told it."""
+
+    def decide(self, system, turn, image_png, expect=None):
+        self.heard = getattr(self, "heard", []) + [(expect, turn)]
+        return super().decide(system, turn, image_png, expect)
+
+
+def test_plan_first_loop_ticks_steps_by_skill_results_and_ends_by_itself(workspace, tmp_path):
+    def program(code):
+        return parse_call(f"```python\n{code}\n```")
+
+    plan = parse_call("1. raise the right gripper\n2. REPEAT: raise it again\n3. open the left gripper", "plan")
+    lift, opened = program("motion.move_arm_by(arm='right', dz=0.02)"), program("motion.open_gripper(arm='left')")
+    router = Listening([plan, lift, lift, program("motion.move_arm_by(arm='right', dz=0.5)"),
+                        program("motion.move_arm_by(arm='right', dz=0.6)"), opened, lift])
     log = tmp_path / "router.jsonl"
-    result = run_episode(Robot(FakeRPC(), "e"), workspace, "fixture", ScriptedRouter([done, lift, done]), log)
+    result = run_episode(Robot(FakeRPC(), "e"), workspace, "fixture", router, log)
+    assert result["outcome"] == "plan finished" and result["calls"] == 6 and len(router.calls) == 1
+    assert [(s["status"], s["rounds"]) for s in result["plan"]] == [("done", 1), ("done", 1), ("done", 1)]
+    assert [expect for expect, _ in router.heard] == ["plan"] + ["program"] * 5
+    told = [turn for _, turn in router.heard]
+    assert told[0].endswith("Now write the plan: a numbered list of steps, no code.")
+    assert "1. [NOW] raise the right gripper" in told[1] and told[1].endswith("Do step 1 now and nothing else: raise the right gripper.")
+    assert "1. [done] raise" in told[3] and "2. [NOW, 1 done so far] REPEAT: raise it again" in told[3]
+    assert "The last attempt at this step did not succeed (attempt 2)" in told[4] and "0.15 m" in told[4]
+    assert "3. [NOW] open the left gripper" in told[5]
     turns = [json.loads(line) for line in log.read_text().splitlines()]
-    assert "done() refused" in turns[0]["result"]["why"] and turns[1]["result"]["ok"]
-    assert result["calls"] == 3 and result["outcome"].startswith("done") and not result["success"]
+    assert turns[0]["call"]["tool"] == "plan" and turns[-1]["plan"][2]["status"] == "done"
+
+
+def test_plan_gives_a_step_three_tries_then_moves_on_and_can_be_rewritten():
+    from rsl.native.plan import Checklist, parse_plan
+
+    plan = Checklist(parse_plan("1. first\n2. second\n3. third"))
+    for ok in (False, False, False, True):
+        plan.record(ok)
+    assert [s["status"] for s in plan.summary()] == ["failed", "done", "todo"] and plan.index == 2
+    assert "1. [gave up] first" in plan.render() and "3. [NOW] third" in plan.render()
+    plan.replace_rest(parse_plan("1. another way\n2. REPEAT: and again"))
+    assert [s["text"] for s in plan.summary()] == ["first", "second", "another way", "and again"]
+    plan.record(True)
+    for ok in (False, False):                       # a REPEAT step that never succeeded is given up
+        plan.record(ok)
+    assert plan.finished and plan.summary()[-1]["status"] == "failed"
+    assert parse_plan("no steps here") is None and len(parse_plan("\n".join(f"{i}. x" for i in range(1, 40)))) == 12
+    script = Checklist.unplanned("anything")
+    for _ in range(9):
+        script.record(False)
+    assert not script.finished                      # a fixed script is never cut short by its own failures
+
+
+def test_nothing_from_the_success_check_reaches_the_router(workspace, tmp_path):
+    lift = parse_call("```python\nmotion.move_arm_by(arm='right', dz=0.05)\n```")
+    plan = parse_call("1. REPEAT: raise the right gripper", "plan")
+    router = Listening([plan, lift, lift, lift])
+    robot = Robot(FakeRPC(success_height=0.99), "e")
+    result = run_episode(robot, workspace, "fixture", router, tmp_path / "router.jsonl")
+    assert result["success"] and result["outcome"] == "native success" and result["calls"] == 3
+    for _, turn in router.heard:                      # the episode succeeded, the router was never told
+        assert not any(word in turn.lower() for word in ("success", "score", "native", "evaluat"))
+        assert set(line.split(":")[0].split(" ")[0] for line in turn.splitlines() if line[:1].isupper()) <= {
+            "Task", "Reply", "Remaining", "Plan", "Last", "Do", "Now"}
 
 
 def test_failed_program_sent_again_unchanged_is_not_run_twice(workspace, tmp_path):
@@ -205,6 +265,44 @@ def test_batch_retries_an_unstable_scene_reset_once(monkeypatch, tmp_path):
     monkeypatch.setattr(backend, "run_one", lambda *a: (_ for _ in ()).throw(RuntimeError("simulator crashed")))
     with pytest.raises(RuntimeError, match="simulator crashed"):
         backend.run(["general_pickup"], "robodojo-seed0", 1, tmp_path / "ws", tmp_path / "third")
+
+
+def test_cut_off_reply_is_retried_with_a_short_reply_request_and_counted(monkeypatch):
+    import io
+    from rsl.native.program import ChatRouter
+
+    runaway = "```python\n" + "motion.open_gripper(arm='left')\n" * 60
+    replies = iter([(runaway, "length"), (runaway, "length"), ("```python\ngive_up('no tool places things')\n```", "stop")])
+    sent = []
+
+    def respond(request, timeout):
+        sent.append(json.loads(request.data))
+        text, finish = next(replies)
+        return io.BytesIO(json.dumps({"choices": [{"message": {"content": text}, "finish_reason": finish}]}).encode())
+
+    monkeypatch.setattr("rsl.native.program.urllib.request.urlopen", respond)
+    router = ChatRouter("http://localhost.invalid", "test")
+    call = router.decide("system", "turn", None)
+    assert call["tool"] == "run_program" and "give_up" in call["args"]["code"]
+    assert router.request_stats()["replies_cut_off"] == 2
+    retry = sent[1]["messages"]
+    assert "cut off" in retry[-1]["content"] and "at most 10 lines" in retry[-1]["content"]
+    assert retry[-2]["content"].count("open_gripper") == 7 and retry[-2]["content"].endswith("...")
+    assert sent[1]["repeat_penalty"] == 1.15 and "repeat_penalty" not in sent[0]
+
+    always = iter([(runaway, "length")] * 3)
+    monkeypatch.setattr("rsl.native.program.urllib.request.urlopen", lambda request, timeout: io.BytesIO(json.dumps(
+        {"choices": [{"message": {"content": next(always)[0]}, "finish_reason": "length"}]}).encode()))
+    lost = ChatRouter("http://localhost.invalid", "test").decide("system", "turn", None)
+    assert lost == {"tool": "give_up", "args": {"reason": "router produced no program (3 replies cut off at the token limit)"}}
+
+
+def test_episode_summary_says_whether_any_skill_ran(workspace, tmp_path):
+    idle = run_episode(Robot(FakeRPC(), "e"), workspace, "fixture", ScriptedRouter([]), tmp_path / "idle.jsonl")
+    assert idle["skills_dispatched"] == 0 and not idle["valid_attempt"]
+    lift = parse_call("```python\nmotion.move_arm_by(arm='right', dz=0.02)\n```")
+    moved = run_episode(Robot(FakeRPC(), "e"), workspace, "fixture", ScriptedRouter([lift]), tmp_path / "moved.jsonl")
+    assert moved["skills_dispatched"] == 1 and moved["valid_attempt"]
 
 
 def test_router_http_usage_includes_invalid_reply_retry(monkeypatch):

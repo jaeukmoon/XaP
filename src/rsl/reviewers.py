@@ -6,10 +6,11 @@ trace locations only). It edits the copy in place. It never sees test tasks or t
 from pathlib import Path
 import subprocess
 
-from .library import MAX_HARNESS_CHARS, MAX_ROUTER_TOOLS
+from .library import MAX_HARNESS_CHARS
 
 PROMPT = """You are improving a robot skill library that a SMALL router model uses on RoboDojo tasks.
-The router only picks which skill to call with which arguments; the skills do the motion.
+Each turn the router writes a few lines of Python for the NEXT STEP only (at most four skill calls), sees
+the results and a new image, then writes the step after it. The skills do the motion.
 Your working directory is a copy of the library:
   harness/*.md   shared instructions for every task (keep them short and general)
   skills/*.py    shared skills on the AMP robot API; every skill returns {{'ok': bool, 'measured': dict, 'why': str}}
@@ -22,14 +23,14 @@ Rules:
 - Skills touch the robot only through public `robot.*` methods: no private attributes (`robot._...`) and no socket, subprocess, msgpack, urllib or `rsl` imports. The static check rejects them.
 - Only these train tasks may have a profile: {train}.
 - Prefer moving reusable behaviour into shared skills and shared harness lessons over task-specific code.
-- Keep the router's choices few and clear: a small model must use them reliably. The router sees every
-  function in skills/*.py whose name has no leading underscore and whose first parameter is `robot`; the
-  static check rejects more than {max_tools} of them, and more than {max_harness} characters in harness/*.md.
+- Keep the router's choices clear: a small model must use them reliably. The router sees every function
+  in skills/*.py whose name has no leading underscore and whose first parameter is `robot`. The static
+  check rejects more than {max_harness} characters in harness/*.md, because every turn reads all of it.
   Before adding a tool, extend or merge an existing one. Retire a tool that the traces show unused or
   confused with another: delete it, or give it a leading underscore so that only other skills can call it.
   Deleted code is not lost; every accepted library stays in the run directory.
-- The router replies with one short Python program per turn. Put wiring a small model gets wrong (which
-  object's coordinates go where, heights, retries) inside a skill; leave the router "what" and "where".
+- A skill is one sub-goal the router can name: an object and where it goes. Put wiring a small model gets
+  wrong (which object's coordinates go where, heights, retries, checking the outcome) inside the skill.
 - When you add or change a tool, update harness/ROUTER_EXAMPLE.md so that it uses only current tool names:
   the router copies names from that example.
 - Do not write numbers you did not get from the results or traces below.
@@ -71,8 +72,7 @@ class CommandReviewer:
         self.timeout_s = timeout_s
 
     def propose(self, workdir, packet, train):
-        prompt = PROMPT.format(train=", ".join(train), packet=packet, max_tools=MAX_ROUTER_TOOLS,
-                               max_harness=MAX_HARNESS_CHARS)
+        prompt = PROMPT.format(train=", ".join(train), packet=packet, max_harness=MAX_HARNESS_CHARS)
         log = Path(workdir).parent / f"{self.name}.log"
         with log.open("w", encoding="utf-8") as stream:
             completed = subprocess.run(self.command, input=prompt, text=True, encoding="utf-8", cwd=workdir,

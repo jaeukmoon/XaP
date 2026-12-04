@@ -19,14 +19,14 @@ SAFE_BUILTINS = {name: getattr(builtins, name) for name in (
     "abs", "min", "max", "range", "len", "round", "float", "int", "str", "bool", "list", "dict", "tuple", "set",
     "enumerate", "zip", "sum", "sorted", "reversed", "isinstance", "any", "all", "Exception", "ValueError",
     "KeyError", "TypeError", "IndexError", "ZeroDivisionError")}
-MAX_CHARS, MAX_SKILL_CALLS, MAX_LINES = 6000, 30, 20000
-HELP = """Reply with exactly one ```python code block: a short program that calls the tools above.
-- Every tool returns a dict {"ok": bool, "measured": dict, "why": str}; result["x"] also reads measured["x"].
+# One sub-goal per router turn: a small model picks the next step well, and plans a whole task badly.
+MAX_CHARS, MAX_SKILL_CALLS, MAX_LINES = 2000, 4, 20000
+HELP = """A step is one ```python code block: a short program that calls the tools above.
+- At most {calls} tool calls and about 10 lines. Its tool results, print(...) output and any error come
+  back to you with a new image before the next step.
+- Every tool returns a dict {{"ok": bool, "measured": dict, "why": str}}; result["x"] also reads measured["x"].
 - Keep each result in a variable. Calling a tool again repeats its motion.
 - stop(why) ends the program early; the robot stays as it is.
-- After the program, its tool results, print(...) output and any error come back to you with a new image,
-  and you write the next program. Once those results show the goal is reached, reply with a program that
-  only calls done(answer). When no tool can do the next step, call give_up(reason).
 - Available without import: math, json, re. No other imports, no while loops."""
 
 
@@ -48,16 +48,12 @@ class Stop(Exception):
     pass
 
 
-class Finish(Exception):
-    """The program called done(...) or give_up(...)."""
-
-    def __init__(self, tool, text):
-        super().__init__(text)
-        self.tool, self.text = tool, str(text)
-
-
 class Budget(Exception):
     pass
+
+
+class StepLimit(Exception):
+    """The program reached the tool calls allowed in one reply; what ran stands, the rest waits a turn."""
 
 
 def check(code, functions):
@@ -65,7 +61,7 @@ def check(code, functions):
     if not isinstance(code, str) or not code.strip() or len(code) > MAX_CHARS:
         raise ValueError(f"send a program of at most {MAX_CHARS} characters")
     tree = ast.parse(code)
-    taken = {name.split(".")[0] for name in functions} | {"stop", "done", "give_up", *MODULES}
+    taken = {name.split(".")[0] for name in functions} | {"stop", *MODULES}
     for node in ast.walk(tree):
         line = getattr(node, "lineno", "?")
         if isinstance(node, ast.ImportFrom) or (isinstance(node, ast.Import) and any(
@@ -90,9 +86,9 @@ def check(code, functions):
 def run_program(robot, code, functions, max_skill_calls=MAX_SKILL_CALLS):
     """Execute a checked program. Returns a skill-style result that lists what ran and what was printed.
 
-    Raises SyntaxError or ValueError before anything moves, and Finish when the program ends the episode.
-    When the simulator ends the episode mid-program, the result still lists what ran.
-    done() counts only in a program that calls no tool, so the model cannot declare success unseen.
+    Raises SyntaxError or ValueError before anything moves. A program cannot end the episode: the runtime
+    keeps the plan and decides when it is finished. When the simulator ends the episode mid-program, the
+    result still lists what ran.
     """
     tree = check(code, functions)
     printed, history = [], []
@@ -103,7 +99,7 @@ def run_program(robot, code, functions, max_skill_calls=MAX_SKILL_CALLS):
 
         def call(*args, **kwargs):
             if len(history) >= max_skill_calls:
-                raise Budget(f"more than {max_skill_calls} tool calls in one program")
+                raise StepLimit
             try:
                 bound = signature.bind(robot, *args, **kwargs)
             except TypeError as error:
@@ -127,16 +123,7 @@ def run_program(robot, code, functions, max_skill_calls=MAX_SKILL_CALLS):
             printed.append("stopped: " + " ".join(map(str, why)))
         raise Stop
 
-    def finish(tool):
-        def end(text=""):
-            if tool == "done" and history:  # the model has not seen what these calls returned yet
-                printed.append("done() was ignored: this program also called tools. Read their results first.")
-                raise Stop
-            raise Finish(tool, text)
-        return end
-
-    namespace = {"__name__": "__main__", **MODULES, "stop": stop, "done": finish("done"),
-                 "give_up": finish("give_up"),
+    namespace = {"__name__": "__main__", **MODULES, "stop": stop,
                  "__builtins__": {**SAFE_BUILTINS, "exit": stop, "quit": stop,
                                   "__import__": lambda name, *_, **__: MODULES[name],
                                   "print": lambda *values, **_: printed.append(" ".join(map(str, values))[:300])}}
@@ -160,14 +147,15 @@ def run_program(robot, code, functions, max_skill_calls=MAX_SKILL_CALLS):
         return count
 
     error = ended = None
+    limited = False
     previous = sys.gettrace()
     sys.settrace(count)
     try:
         exec(compile(tree, "<program>", "exec"), namespace)
     except Stop:
         pass
-    except Finish:
-        raise  # this belongs to the episode loop
+    except StepLimit:
+        limited = True
     except EpisodeEnded as end:
         ended = str(end)  # keep what ran: the record of the last program is what a reviewer reads
     except Exception as failure:
@@ -186,7 +174,10 @@ def run_program(robot, code, functions, max_skill_calls=MAX_SKILL_CALLS):
                        f"what is still left."}
     if not history:
         return {"ok": True, "measured": measured, "why": "the program ran without calling a tool"}
-    return {"ok": bool(history[-1]["ok"]), "measured": measured, "why": history[-1]["why"]}
+    why = history[-1]["why"]
+    if limited:
+        why += f" (the program stopped after {max_skill_calls} tool calls: one step per reply, continue in the next)"
+    return {"ok": bool(history[-1]["ok"]), "measured": measured, "why": why}
 
 
 def _without_robot(signature):

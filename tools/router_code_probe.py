@@ -344,7 +344,7 @@ def build_workspace(router_text, folder, example=None):
 def run_reference(case, workspace):
     """Run a case's reference program through the real executor; returns (result, world)."""
     world = World(case["objects"], check=case["check"], **case["options"])
-    return run_program(world, case["reference"], load_skills(workspace)), world
+    return run_program(world, case["reference"], load_skills(workspace), max_skill_calls=60), world
 
 
 class Watched:
@@ -378,12 +378,15 @@ def run_case(case, options, workspace, folder):
                                 memory_turns=options.memory_turns,
                                 extra_body={"chat_template_kwargs": {"enable_thinking": options.thinking}}))
     log = Path(folder) / f"{case['id']}.jsonl"
-    episode = run_episode(world, workspace, "probe", router, log, max_calls=options.turns)
+    episode = run_episode(world, workspace, "probe", router, log, max_calls=options.turns,
+                          calls_per_turn=options.calls_per_turn)
     turns = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
     stats = router.router.request_stats()
     passed = world.success
+    acted = [turn for turn in turns if turn["call"]["tool"] != "plan"] or turns
     return {"level": case["level"], "id": case["id"], "request": case["request"], "passed": passed,
-            "first": first_outcome(turns[0], passed and len(turns) == 1), "outcome": episode["outcome"],
+            "first": first_outcome(acted[0], passed and len(acted) == 1), "outcome": episode["outcome"],
+            "plan": episode["plan"], "replies_cut_off": stats["replies_cut_off"],
             "turns": [{"reply": reply, "result": turn.get("result")} for reply, turn in zip(router.replies, turns)],
             "seconds": round(stats["http_s"], 2), "output_tokens": stats["output_tokens_reported"] or 0,
             "skill_calls": len(world.calls)}
@@ -397,9 +400,10 @@ def main():
     parser.add_argument("--router-text", required=True, help="the ROUTER.md under test")
     parser.add_argument("--example", help="a style example in this world's tool names, shown after the rules")
     parser.add_argument("--split", choices=list(DATA), default="practice")
-    parser.add_argument("--turns", type=int, default=1, help="router turns allowed per case")
-    parser.add_argument("--memory-turns", type=int, default=0, help="earlier turns of the case shown to the model")
-    parser.add_argument("--max-tokens", type=int, default=1200)
+    parser.add_argument("--turns", type=int, default=12, help="router turns allowed per case")
+    parser.add_argument("--calls-per-turn", type=int, default=4, help="tool calls one program may make")
+    parser.add_argument("--memory-turns", type=int, default=8, help="earlier turns of the case shown to the model")
+    parser.add_argument("--max-tokens", type=int, default=600)
     parser.add_argument("--thinking", action="store_true", help="let the model reason before it answers")
     options = parser.parse_args()
     out = Path(options.out)
@@ -422,8 +426,8 @@ def main():
         if row["first"] != "pass":
             first_failures[row["first"]] += 1
     summary = {"config": {key: getattr(options, key) for key in
-                          ("model", "router_text", "example", "split", "turns", "memory_turns", "max_tokens",
-                           "thinking")},
+                          ("model", "router_text", "example", "split", "turns", "calls_per_turn", "memory_turns",
+                           "max_tokens", "thinking")},
                "pass": sum(row["passed"] for row in rows), "first_try_pass": sum(r["first"] == "pass" for r in rows),
                "total": len(rows), "levels": levels, "first_try_failures": dict(first_failures.most_common()),
                "mean_seconds": round(sum(r["seconds"] for r in rows) / len(rows), 2),

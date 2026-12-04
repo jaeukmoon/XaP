@@ -1,15 +1,18 @@
 # Example of the style
 
-For a different task ("hold a gripper, pointing down, 0.10 m above the mug"):
+For a different task ("hold a gripper, pointing down, 0.10 m above the mug, then above the plate"), the first reply is the plan:
+
+1. hold a gripper 0.10 m above the mug
+2. hold a gripper 0.10 m above the plate
+
+A later reply, when the robot says to do step 2:
 
 ```python
-# Plan: locate the mug; with the arm nearest to it go to (its x, its y, its z + 0.10).
-found = measure.locate(target="the mug")
+# Step needs: locate, then move_arm.
+found = measure.locate(target="the plate")
 if not found["ok"]:
     stop(found["why"])
 x, y, z = found["measured"]["point"]
 moved = robot_io.move_arm(arm=found["measured"]["nearest_arm"], x=x, y=y, z=z + 0.10, pointing="down")
-if not moved["ok"]:
-    stop(moved["why"])
-print("above the mug")
+print(moved["ok"], moved["why"])
 ```

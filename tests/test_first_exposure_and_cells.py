@@ -5,7 +5,7 @@ import pytest
 
 from rsl.backends import FakeBackend
 from rsl.loop import compare_checkpoints, learn
-from rsl.native.cell import Finish, run_program
+from rsl.native.cell import run_program
 from rsl.reviewers import FunctionReviewer
 from rsl.splits import load_split
 
@@ -58,15 +58,12 @@ def test_program_errors_name_the_line_and_what_already_ran():
     assert not wrong["ok"] and "expected motion.reach(x, speed=1.0)" in wrong["why"]
     assert "open" in run_program(None, "open('x')", tools)["why"]
     budget = run_program(None, "for i in range(50):\n    motion.reach(x=2)", tools, max_skill_calls=3)
-    assert "more than 3 tool calls" in budget["why"] and len(budget["measured"]["calls"]) == 3
+    assert budget["ok"] and "stopped after 3 tool calls: one step per reply" in budget["why"]
+    assert len(budget["measured"]["calls"]) == 3            # what ran stands; the rest waits for the next reply
     assert "ran too long" in run_program(None, "for i in range(10**7):\n    pass", tools)["why"]
-    with pytest.raises(Finish) as finish:
-        run_program(None, "print('checked the last results')\ndone('reached')", tools)
-    assert (finish.value.tool, finish.value.text) == ("done", "reached")
-    unseen = run_program(None, "motion.reach(x=2)\ndone('reached')\nmotion.reach(x=3)", tools)
-    assert unseen["ok"] and calls[-1] == 2 and "done() was ignored" in unseen["measured"]["printed"][-1]
-    with pytest.raises(Finish):
-        run_program(None, "motion.reach(x=2)\ngive_up('no tool fits')", tools)
+    for gone in ("done('reached')", "give_up('no tool fits')"):       # a program cannot end the episode
+        ended = run_program(None, "motion.reach(x=2)\n" + gone, tools)
+        assert not ended["ok"] and "NameError on line 2" in ended["why"]
 
 
 def test_program_cut_off_by_the_episode_end_still_lists_what_ran():

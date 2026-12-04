@@ -17,11 +17,10 @@ import urllib.request
 import numpy as np
 
 from .images import png_bytes
-from .cell import HELP, Finish, run_program
+from .cell import HELP, MAX_SKILL_CALLS, run_program
+from .plan import HELP as PLAN_HELP, Checklist, parse_plan
 from .robot import EpisodeEnded
 
-BUILTINS = {"done": "Finish: the goal is confirmed. args: {\"answer\": str}",
-            "give_up": "Stop: no available skill can do the next step. args: {\"reason\": str}"}
 
 
 # ---- loading the library snapshot ------------------------------------------------------------
@@ -97,20 +96,22 @@ class ScriptedRouter:
     def __init__(self, calls):
         self.calls = list(calls)
 
-    def decide(self, system, turn, image_png):
+    def decide(self, system, turn, image_png, expect=None):
         return self.calls.pop(0) if self.calls else {"tool": "give_up", "args": {"reason": "script finished"}}
 
 
 class ChatRouter:
     """A small model behind an OpenAI-compatible /chat/completions endpoint (llama.cpp, vLLM, sglang)."""
 
-    def __init__(self, base_url, model, api_key=None, temperature=0.0, max_tokens=1200, timeout_s=120, retries=2,
-                 extra_body=None, memory_turns=0):
+    def __init__(self, base_url, model, api_key=None, temperature=0.0, max_tokens=600, timeout_s=120, retries=2,
+                 extra_body=None, memory_turns=8):
         self.base_url, self.model, self.api_key = base_url.rstrip("/"), model, api_key
         self.temperature, self.max_tokens, self.timeout_s, self.retries = temperature, max_tokens, timeout_s, retries
         self.extra_body = dict(extra_body or {})  # e.g. {"chat_template_kwargs": {"enable_thinking": false}}
-        # One router serves one episode. It can show the model its own last few turns, as text without images.
+        # One router serves one episode. With one step per turn the model has to see what it already did:
+        # its last few turns are sent again as text, without images.
         self.memory_turns, self.past, self.last_reply = memory_turns, [], ""
+        self.last_finish, self.cut_off = None, 0
         self.requests = 0
         self.request_seconds = 0.0
         self.reported_usage = 0
@@ -118,13 +119,13 @@ class ChatRouter:
 
     def request_stats(self):
         return {"model": self.model, "requests": self.requests, "http_s": self.request_seconds,
-                "requests_with_token_usage": self.reported_usage,
+                "requests_with_token_usage": self.reported_usage, "replies_cut_off": self.cut_off,
                 "input_tokens_reported": self.input_tokens if self.reported_usage else None,
                 "output_tokens_reported": self.output_tokens if self.reported_usage else None}
 
-    def _post(self, messages):
+    def _post(self, messages, **overrides):
         body = json.dumps({"model": self.model, "messages": messages, "temperature": self.temperature,
-                           "max_tokens": self.max_tokens, **self.extra_body}).encode()
+                           "max_tokens": self.max_tokens, **self.extra_body, **overrides}).encode()
         headers = {"Content-Type": "application/json"}
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
@@ -141,9 +142,11 @@ class ChatRouter:
             self.reported_usage += 1
             self.input_tokens += usage["prompt_tokens"]
             self.output_tokens += usage["completion_tokens"]
+        self.last_finish = answer["choices"][0].get("finish_reason")
         return answer["choices"][0]["message"]["content"] or ""
 
-    def decide(self, system, turn, image_png):
+    def decide(self, system, turn, image_png, expect=None):
+        """`expect` is "plan" for the first reply of an episode and "program" afterwards."""
         content = [{"type": "text", "text": turn}]
         if image_png is not None:
             content.append({"type": "image_url", "image_url": {
@@ -152,15 +155,30 @@ class ChatRouter:
         for earlier_turn, earlier_reply in self.past[len(self.past) - self.memory_turns:]:
             messages += [{"role": "user", "content": earlier_turn}, {"role": "assistant", "content": earlier_reply}]
         messages.append({"role": "user", "content": content})
+        overrides, cut_off = {}, 0
         for _ in range(self.retries + 1):
-            reply = self.last_reply = self._post(messages)
-            call = parse_call(reply)
-            if call is not None:
+            reply = self.last_reply = self._post(messages, **overrides)
+            call = parse_call(reply, expect)
+            if call is not None and not (expect == "plan" and call["tool"] != "plan"):
                 self.past.append((turn, reply))
                 return call
-            messages += [{"role": "assistant", "content": reply},
-                         {"role": "user", "content": "Reply with exactly one ```python code block."}]
-        return {"tool": "give_up", "args": {"reason": "router produced no program"}}
+            if self.last_finish == "length":
+                # A reply that hits the token limit is almost always the same few lines repeated. Asking again
+                # the same way repeats it, so show only its start, say what happened and damp repetition.
+                cut_off += 1
+                self.cut_off += 1
+                shown = "\n".join(reply.splitlines()[:8]) + "\n..."
+                complaint = ("Your reply was cut off: it was too long or repeated the same lines. Write a much shorter "
+                             + ("plan: a few numbered steps, no code." if expect == "plan" else
+                                "program, at most 10 lines, for this one step only."))
+                overrides = {"repeat_penalty": 1.15}
+            elif expect == "plan":
+                shown, complaint = reply, "Reply with the plan only: a numbered list of steps, no code."
+            else:
+                shown, complaint = reply, "Reply with exactly one ```python code block."
+            messages += [{"role": "assistant", "content": shown}, {"role": "user", "content": complaint}]
+        reason = "router produced no program" + (f" ({cut_off} replies cut off at the token limit)" if cut_off else "")
+        return {"tool": "give_up", "args": {"reason": reason}}
 
 
 class VisionClient:
@@ -176,10 +194,13 @@ class VisionClient:
         return self.chat._post([{"role": "user", "content": content}])
 
 
-def parse_call(text):
-    """One fenced Python program, or a single JSON tool call."""
+def parse_call(text, expect=None):
+    """What a reply asks for: a plan (numbered list), one fenced Python program, or a single JSON tool call."""
     text = re.sub(r"<think>.*?</think>", "", text, flags=re.S)
     blocks = re.findall(r"```(?:python|py)?[ \t]*\n(.*?)```", text, flags=re.S)
+    listed = parse_plan(re.sub(r"```.*?```", "", text, flags=re.S))
+    if listed and (expect == "plan" or not blocks):
+        return {"tool": "plan", "args": {"items": listed}}
     if blocks:
         return {"tool": "run_program", "args": {"code": blocks[0]}} if len(blocks) == 1 else None
     for match in re.finditer(r"\{", text):
@@ -193,27 +214,32 @@ def parse_call(text):
 
 
 # ---- the episode loop -----------------------------------------------------------------------
-def prompt_parts(workspace, task):
+def prompt_parts(workspace, task, calls_per_turn=MAX_SKILL_CALLS):
     """Skills, tool table, task note and the router's system prompt for one task."""
     skills = load_skills(workspace)
     note, tools = tool_table(workspace, task, skills)
     harness = "\n\n".join(p.read_text(encoding="utf-8") for p in sorted((Path(workspace) / "harness").glob("*.md")))
     tool_lines = [describe(name, skills[skill]) for name, skill in tools.items()]
     # A small model keeps a rule about names only when the names themselves are written out.
-    taken = ", ".join(sorted({name.split(".")[0] for name in tools} | {"stop", "done", "give_up"}))
-    system = (harness + "\n\n# Tools\n" + "\n".join(tool_lines) + "\n\n# How to reply\n" + HELP
-              + f"\n- Never assign a value to these names: {taken}.")
+    taken = ", ".join(sorted({name.split(".")[0] for name in tools} | {"stop"}))
+    system = (harness + "\n\n# Tools\n" + "\n".join(tool_lines) + "\n\n# How to reply\n" + PLAN_HELP + "\n"
+              + HELP.format(calls=calls_per_turn) + f"\n- Never assign a value to these names: {taken}.")
     return skills, tools, note, system
 
 
-def turn_text(instruction, note, remaining_steps, last):
-    return (f"Task: {instruction}\nTask note: {note or '(none)'}\nRemaining control steps: {remaining_steps}\n"
-            f"Last result: {last}")
+def turn_text(instruction, note, remaining_steps, last, turn=None, turns=None, plan=None):
+    """Everything the model is told in one turn. Nothing here comes from the simulator's success check."""
+    count = f"Reply {turn} of at most {turns}\n" if turn else ""
+    head = f"Task: {instruction}\nTask note: {note or '(none)'}\n{count}Remaining control steps: {remaining_steps}\n"
+    if plan is None:
+        return head + "Now write the plan: a numbered list of steps, no code."
+    return head + f"Plan:\n{plan.render()}\nLast result: {last}\n{plan.now()}"
 
 
-def run_episode(robot, workspace, task, router, log_path, max_calls=20, camera="cam_high"):
-    skills, tools, note, system = prompt_parts(workspace, task)
-    executed = []
+def run_episode(robot, workspace, task, router, log_path, max_calls=20, camera="cam_high",
+                calls_per_turn=MAX_SKILL_CALLS):
+    skills, tools, note, system = prompt_parts(workspace, task, calls_per_turn)
+    executed, dispatched = [], 0
 
     def traced(name, fn):
         @wraps(fn)
@@ -238,44 +264,43 @@ def run_episode(robot, workspace, task, router, log_path, max_calls=20, camera="
         return call
 
     dispatch = {alias: traced(fn, skills[fn]) for alias, fn in tools.items()}
-    last = "Nothing has run yet."
-    calls, outcome, acted, failed_program, failed_why = 0, "call budget exhausted", False, None, ""
+    plan, last = None, "Nothing has run yet."
+    calls, outcome, failed_program, failed_why = 0, "call budget exhausted", None, ""
     with Path(log_path).open("w", encoding="utf-8", buffering=1) as log:
         while calls < max_calls and not robot.ended:
-            turn = turn_text(robot.instruction, note, robot.remaining_steps, last)
+            turn = turn_text(robot.instruction, note, robot.remaining_steps, last, calls + 1, max_calls, plan)
             clock = time.perf_counter()
-            call = router.decide(system, turn, png_bytes(robot.images()[camera]))
+            call = router.decide(system, turn, png_bytes(robot.images()[camera]), "plan" if plan is None else "program")
             decide_s = time.perf_counter() - clock
             calls += 1
             executed.clear()
             name, args = call["tool"], call.get("args", {})
-            if name in BUILTINS:
-                outcome = f"{name}: {json.dumps(args)}"
+            if name == "give_up":
+                outcome = f"give_up: {json.dumps(args)}"
                 log.write(json.dumps({"call": call, "decide_s": decide_s, "step": robot.step_id,
                                       "executed_skills": []}) + "\n")
                 break
+            if name == "plan":
+                if plan is None:
+                    plan = Checklist(args["items"])
+                else:
+                    plan.replace_rest(args["items"])
+                last = "The plan was accepted."
+                log.write(json.dumps({"call": call, "decide_s": decide_s, "step": robot.step_id,
+                                      "executed_skills": [], "plan": plan.summary()}) + "\n")
+                continue
+            if plan is None:
+                plan = Checklist.unplanned(robot.instruction)
             clock, step_before = time.perf_counter(), robot.step_id
             if name == "run_program" and failed_program == (args.get("code"), robot.step_id):
-                # The model sees one turn at a time, so it can send a failed program again unchanged.
+                # The model can send a failed program again unchanged; nothing moved, so it would fail the same way.
                 res = {"ok": False, "measured": {}, "why": "this is the same program as last turn and nothing has "
-                       f"changed, so it fails the same way: {failed_why} Send a different program, or "
-                       "give_up(reason) if no tool can do it."}
+                       f"changed, so it fails the same way: {failed_why} Send a different program for this step."}
             elif name == "run_program":
                 try:
-                    res = run_program(robot, args.get("code"), dispatch)
+                    res = run_program(robot, args.get("code"), dispatch, calls_per_turn)
                 except (SyntaxError, ValueError) as error:
                     res = {"ok": False, "measured": {}, "why": f"nothing ran; fix your program: {error}"}
-                except Finish as finish:
-                    if finish.tool == "done" and not acted:
-                        res = {"ok": False, "measured": {}, "why": "done() refused: no tool has run in this "
-                               "episode. Send the program that does the task."}
-                    else:
-                        outcome = f"{finish.tool}: {json.dumps({'text': finish.text})}"
-                        log.write(json.dumps({"call": call, "result": {"ok": True, "measured": {}, "why": outcome},
-                                              "decide_s": decide_s, "executed_skills": executed,
-                                              "skill_s": time.perf_counter() - clock, "step": robot.step_id},
-                                             default=str) + "\n")
-                        break
             elif name not in tools:
                 res = {"ok": False, "measured": {}, "why": f"unknown tool {name}; choose one from the list"}
             else:
@@ -287,13 +312,22 @@ def run_episode(robot, workspace, task, router, log_path, max_calls=20, camera="
                     res = {"ok": robot.success, "measured": {}, "why": f"episode ended: {ended}"}
                 except TypeError as error:
                     res = {"ok": False, "measured": {}, "why": f"bad arguments for {name}: {error}"}
-            acted = acted or bool(executed)
+            dispatched += len(executed)
             repeated = res["why"].startswith("this is the same program")
             if name == "run_program" and not res["ok"] and robot.step_id == step_before and not repeated:
                 failed_program, failed_why = (args.get("code"), robot.step_id), res["why"]  # nothing moved
+            # The step is ticked by what its own skills report, never by the simulator's success check.
+            plan.record(bool(res["ok"]))
             last = json.dumps(res, default=str)
             log.write(json.dumps({"call": call, "result": res, "decide_s": decide_s, "executed_skills": executed,
-                                  "skill_s": time.perf_counter() - clock, "step": robot.step_id}, default=str) + "\n")
+                                  "skill_s": time.perf_counter() - clock, "step": robot.step_id,
+                                  "plan": plan.summary()}, default=str) + "\n")
+            if plan.finished:
+                outcome = "plan finished"
+                break
         if robot.ended:
             outcome = "native success" if robot.success else "native end without success"
-    return {"calls": calls, "outcome": outcome, "steps": robot.step_id, "success": robot.success}
+    # An episode in which no skill ever ran says nothing about the skills; reports keep it apart.
+    return {"calls": calls, "outcome": outcome, "steps": robot.step_id, "success": robot.success,
+            "skills_dispatched": dispatched, "valid_attempt": dispatched > 0,
+            "plan": plan.summary() if plan else None}
