@@ -32,6 +32,27 @@ content. `HANDOFF.md` holds procedures; this file holds what happened and what w
 
 ## Log (newest first)
 
+### 2026-12-05 20:40 KST, Home Windows DESKTOP-IJSE4FQ
+
+**Run stopped at the Opus usage limit; a bug had thrown away round 1's proposal unjudged. Fixed, resumed.**
+
+- State found at 20:29: the run had stopped at 18:56 with exit code 2 in general_pickup round 3 ("You've
+  hit your 5-hour limit, resets 8pm"). general_pickup before practice on the test group: 1 success in 8
+  valid episodes (2 of the 10 layouts had no episode), score sum 1.0.
+- Bug: the headless Claude Code reviewer runs the user's hooks, which write `.claude/eval-events` and
+  `.claude/verify` records into its working directory, the proposal. The static check rejected both
+  proposals for "file outside the library parts", so round 1 was never run on the selection group although
+  Opus had changed five files and reported five successful simulator tries on layouts 0-4; and round 2,
+  where Opus hit the limit and changed nothing, passed as "changed" and was counted as a round.
+- Fix (commit a24d26a): after a review, every top-level entry of the proposal that is not harness, skills
+  or tasks is moved to `proposal_<reviewer>/outside_library/`; a proposal without a library change is not
+  a finished review. Tests 67 passed, 1 skipped.
+- Run state repaired without deleting: `ledger.jsonl` renamed `ledger.before_recheck.jsonl`, rounds 2 and
+  3 renamed `r2.superseded_*`, `r3.superseded_*` (their practice ran with a library that may now be
+  replaced). Round 1's finished review is judged again on resume. Resumed 20:38 through the launcher.
+- Lesson for per-task practice with a Claude Code reviewer: the reviewer and this assistant share one
+  5-hour usage limit; a review with 8 simulator tries used most of one window.
+
 ### 2026-12-05 17:40 KST, Home Windows DESKTOP-IJSE4FQ
 
 **The practice run can be interrupted and continued (user request: the usage limit is nearly spent).**
