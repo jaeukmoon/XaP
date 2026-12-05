@@ -32,6 +32,33 @@ content. `HANDOFF.md` holds procedures; this file holds what happened and what w
 
 ## Log (newest first)
 
+### 2026-12-05 16:10 KST, Home Windows DESKTOP-IJSE4FQ
+
+**Correction: AMP1 against the Google harness study on RoboDojo, matched setting.**
+
+Both read from arXiv HTML (AMP1 2611.09892 latest version, harness study 2611.34778 v1).
+
+- Neither headline number is zero-shot. Both practise each task on its own layouts and test on unseen
+  layouts of the same task, all 42 tasks, RGB only.
+  - AMP1 with memory (Opus 5.5, high reasoning, no trained manipulation policy): 26.4% without practice,
+    84.1% after per-task practice, 57.6% after one episode of each task with a shared memory. Practice on
+    seed 0, run five times per task, best run chosen on seed 1, reported on seed 2. The model reasons and
+    commands the arm in every test episode; the simulation is paused while it reasons.
+  - Harness study: code evolved on 5 to 20 training layouts per task (seeds 100 and above), tested on
+    seed 0 layouts 0-19. Best rows: WALL-OSS-1.0-lite 35.0 alone -> 57.0 with frozen code and no model
+    call -> 62.2 with failure-triggered rescue; Awomo-0.5I 29.6 -> 45.1 -> 51.4 -> 53.2.
+- So in the matched setting AMP1 is higher (84.1 against 62.2) and it uses no trained manipulation policy.
+  This corrects the interpretation of the 15:50 entry: "no trained policy" is not by itself why this
+  project fails. The study's "direct gripper poses fail" arm (0.7-3.3% on three RoboDojo tasks) is a model
+  reading poses off the image, not an agent that writes code, calibrates, checks and retries.
+- What AMP1's 84.1 costs and what differs from this project: a frontier model thinking at every turn of
+  every test episode with the clock stopped; memory written for the same task that is tested. This
+  project tests a task that was never practised (dustbin) with a 9B router and skills learned on one other
+  task. The nearest published numbers are AMP1's cross-task pass (57.6, Opus itself) and Opus memory read
+  by a cheaper model on practised tasks (Qwen3.8-Flash-Next 19.3 -> 45.4). No paper reports this
+  project's setting.
+- Not read: AMP1's practice budget per task; whether the harness study pauses RoboDojo during model calls.
+
 ### 2026-12-05 15:50 KST, Home Windows DESKTOP-IJSE4FQ
 
 **Dustbin comparison finished; reading of the Google harness study (arXiv 2611.34778).**
