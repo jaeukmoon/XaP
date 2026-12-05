@@ -32,6 +32,27 @@ content. `HANDOFF.md` holds procedures; this file holds what happened and what w
 
 ## Log (newest first)
 
+### 2026-12-05 17:40 KST, Home Windows DESKTOP-IJSE4FQ
+
+**The practice run can be interrupted and continued (user request: the usage limit is nearly spent).**
+
+- `rsl practice --resume` (commit 77e775c): a finished task (`summary.json`), a finished batch
+  (`results.json`) and a finished episode (`episode.json`) are read back; an unfinished episode folder or
+  review is renamed `*.interrupted_<time>` and done again; adopting an accepted library is safe to repeat.
+  A reviewer that exits with an error, runs into its time limit or changes nothing raises
+  `ReviewerUnavailable`: the run stops with exit code 2 and the round is not counted, so a spent Opus
+  usage limit costs nothing but waiting. Tests: 67 passed, 1 skipped.
+- To continue the run, start `D:/RoboDojoExperiments/step_router_runs/practice/resume_five_tasks_1.cmd`
+  (double click, or from a shell). It refuses a second copy through a lock file, starts the Qwen server
+  when port 18090 does not answer, and appends to `five_tasks_1.log`; the last log line says with which
+  exit code it stopped (0 all tasks done, 1 a task crashed, 2 waiting for the reviewer).
+- The first start (old code, about 17:10) was stopped after 3 finished test episodes of general_pickup;
+  the run was started again at 17:36 through the launcher, detached from the Claude session. The start
+  time of 17:25 in the entry below was a guess; the log has the real times.
+- Shell trouble on this PC today, cause unknown: Git Bash commands and PowerShell process listing hung for
+  minutes several times while a simulator was starting, while the file tools reached the same files at
+  once. Stopping a background shell task did not stop its Python children; they were ended by process id.
+
 ### 2026-12-05 17:25 KST, Home Windows DESKTOP-IJSE4FQ
 
 **Simulator restored; five-task practice run started (user approved the download and the plan).**
