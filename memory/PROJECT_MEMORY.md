@@ -32,6 +32,49 @@ content. `HANDOFF.md` holds procedures; this file holds what happened and what w
 
 ## Log (newest first)
 
+### 2026-12-05 17:10 KST, Home Windows DESKTOP-IJSE4FQ
+
+**User decision: practise the same task, test on other layouts of it. Per-task practice loop added. Simulator cannot start.**
+
+- User decision: the test is no longer a task that was never practised. Each task is practised and then
+  tested on layouts of the same task it has not seen, with the layout group (seed) as the difference, as
+  in AMP1's few-shot protocol and in the Google harness study. This replaces the rule that test-split tasks
+  (dustbin among them) are evaluation only. First trial asked for: five tasks, Opus writes the skills.
+- AMP1's protocol, read from the paper: practice on seed 0, the best of five practice runs chosen on
+  seed 1, results reported on seed 2. All three layout groups are on this PC for every task
+  (`Assets/Eval_Layout/RoboDojo/arx_x5/{0,1,2}`, 2690 files each). The harness study's training seeds of
+  100 and above are not published layout files.
+- Code (branch step-router-outside-skills): `rsl practice --config CFG [--task T]`, function
+  `practice` in `src/rsl/loop.py`. Per task, own run directory and own library: seed library scored on
+  the test group (before); each round the router practises on new layouts of the learn group, the
+  reviewer proposes, the proposal is kept only if strictly better on the gate group (more successes, or
+  as many with a higher summed score, counted on common layouts); final library scored on the same test
+  layouts (after; skipped when nothing was accepted). A round is skipped when practice succeeds on every
+  layout. A proposal the router cannot load is rejected before any simulation. One task's crash does not
+  stop the others. `tools/try_skill.py` follows the practice config (task list, learn group).
+  `config/practice.example.yaml` holds the reviewer instructions with `{task}`, `{round_dir}`,
+  `{first_layout}`, `{last_layout}` fields.
+- Other changes: a layout whose simulator does not start twice is written to `invalid_layouts.json` and
+  left out instead of stopping the batch; the old gate refuses a comparison with unequal episode counts.
+  Tests: 66 passed, 1 skipped.
+- Proposed plan, not yet confirmed by the user: one task per RoboDojo capability dimension
+  (general_pickup, stack_blocks, put_bottles_into_dustbin, build_tower, cover_blocks), 3 rounds, 5 practice
+  and 5 gate layouts, 10 test layouts, Qwen3.5-9B routes at practice and test, Opus reviews with up to 8
+  simulator tries per round. At most about 79 episodes per task; pickup episodes take about 150 s and
+  dustbin about 390 s, so roughly one to one and a half days in total.
+- BLOCKER, this PC: no simulator episode can start. The simulator venv
+  (`Documents/Codex/robodojo-sim51-env`) has editable installs of IsaacLab 0.54.3 and cuRobo that point
+  into `Documents/Codex/2026-09-30/new-chat/outputs/RoboDojo-runtime/third_party/`, and that folder no
+  longer exists. It disappeared on 2026-12-04 between about 19:56 and 19:59 KST (last successful episode
+  started about 19:56; C drive free space rose by about 110 GB in the same minutes). This session did not
+  delete it (checked in its transcript); it is not in the Recycle Bin nor under D:. The submodule folders
+  of `C:/AI/robodojo/RoboDojo-f57e163/third_party` are empty; its pins are IsaacLab afca7b09 and cuRobo
+  d17b54ce (forks yuechen0614/IsaacLab and yuechen0614/curobo). The other IsaacLab copy on this PC
+  (`Documents/Codex/isaac-study`) is version 0.44.9 and does not fit. Recovery needs a download and a
+  reinstall into the simulator venv, which waits for the user's approval.
+- Also seen: the git global identity file (`~/.gitconfig`) is missing on this PC since today; commits here
+  pass the earlier author identity for the one command.
+
 ### 2026-12-05 16:30 KST, Home Windows DESKTOP-IJSE4FQ
 
 **User direction and a gap in the Google harness study: no task that was never practised is tested.**

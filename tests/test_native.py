@@ -274,9 +274,19 @@ def test_batch_retries_an_unstable_scene_reset_once(monkeypatch, tmp_path):
 
     monkeypatch.setattr(backend, "run_one", hang_once)
     assert len(backend.run(["general_pickup"], "robodojo-seed0", 1, tmp_path / "ws", tmp_path / "hang")) == 1
-    monkeypatch.setattr(backend, "run_one", lambda *a: (_ for _ in ()).throw(TimeoutError("Simulator not ready")))
-    with pytest.raises(TimeoutError):
-        backend.run(["general_pickup"], "robodojo-seed0", 1, tmp_path / "ws", tmp_path / "hang_twice")
+
+    def never_starts_on_layout_0(task, eval_seed, layout, workspace, output):
+        if layout == 0:
+            raise TimeoutError("Simulator not ready")
+        return EpisodeResult(task, layout, True, 1.0, 1, 1.0, str(output))
+
+    monkeypatch.setattr(backend, "run_one", never_starts_on_layout_0)
+    kept = backend.run(["general_pickup"], "robodojo-seed0", 2, tmp_path / "ws", tmp_path / "hang_twice")
+    assert [result.layout for result in kept] == [1]   # the lost layout is no episode, and no failure either
+    lost = json.loads((tmp_path / "hang_twice" / "invalid_layouts.json").read_text())
+    assert lost == [{"task": "general_pickup", "layout": 0, "reason": "simulator did not start twice"}]
+    with pytest.raises(RuntimeError, match="INSUFFICIENT_DATA"):
+        backend.run(["general_pickup"], "robodojo-seed0", 1, tmp_path / "ws", tmp_path / "hang_only")
     monkeypatch.setattr(backend, "run_one", lambda *a: (_ for _ in ()).throw(RuntimeError("simulator crashed")))
     with pytest.raises(RuntimeError, match="simulator crashed"):
         backend.run(["general_pickup"], "robodojo-seed0", 1, tmp_path / "ws", tmp_path / "third")

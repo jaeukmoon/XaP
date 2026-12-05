@@ -11,6 +11,7 @@ import shutil
 from .backends import success_by_task
 from .gate import Verdict, compare
 from .library import changed_files, check, snapshot, version
+from .native.program import prompt_parts
 from .practice_batches import read_practice_batches
 from .reviewers import write_packet
 from .splits import load_split
@@ -216,3 +217,102 @@ def compare_checkpoints(split, run_dir, out_dir, backend):
             "gains": gains, "losses": losses, "percentage_points": 100 * (gains - losses) / len(panel)}
     _dump(out_dir / "comparison.json", result)
     return result
+
+
+# One task practised on its own layouts and tested on other layouts of the same task, with the three
+# published layout groups used as in AMP1's few-shot protocol: practise on one, select on another, report on a third.
+PRACTICE_CORPORA = {"learn": "robodojo-seed0", "gate": "robodojo-seed1", "test": "robodojo-seed2"}
+PRACTICE_EPISODES = {"learn": 5, "gate": 5, "test": 10}
+
+
+def _paired(base, candidate):
+    """Successes and summed scores of two result lists, counted on the layouts both have."""
+    base, candidate = ({r.layout: r for r in rows} for rows in (base, candidate))
+    layouts = sorted(set(base) & set(candidate))
+    return layouts, *([sum(rows[i].success for i in layouts), round(sum(rows[i].score or 0 for i in layouts), 6)]
+                      for rows in (base, candidate))
+
+
+def practice(task, seed_library, run_dir, backend, reviewer, rounds, corpora=None, episodes=None):
+    """Learn a library for one task and report it on layouts of that task it never practised.
+
+    Each round the router practises on new layouts of the learn group, the reviewer proposes a library, and
+    the proposal replaces the current one only if it does strictly better on the gate group: more successes,
+    or as many with a higher summed score. The test group is run twice only, with the seed library before
+    any practice and with the final library after it, on the same layouts.
+    """
+    corpora, episodes = corpora or PRACTICE_CORPORA, episodes or PRACTICE_EPISODES
+    if len(set(corpora.values())) != 3:
+        raise ValueError("Practice, selection and test need three different layout groups")
+    run_dir = Path(run_dir)
+    if run_dir.exists():
+        raise FileExistsError(f"{run_dir} exists; use a fresh run directory")
+    current = snapshot(seed_library, run_dir / "library", [task])
+    problems = check(current, [task], [])
+    if problems:
+        raise ValueError(f"Seed library fails static checks: {problems}")
+    seed_version = version(current)
+
+    def run(library, folder, group, stage, first_layout=0):
+        workspace = snapshot(library, folder / "workspace", [task])
+        results = _run_batch(backend, [task], corpora[group], episodes[group], workspace, folder / "out", stage, first_layout)
+        _dump(folder / "results.json", _results_json(results))
+        return results
+
+    before = run(current, run_dir / "test_before", "test", "test_before")
+    gate_cache = {}
+
+    def gate(library, tag):
+        if version(library) not in gate_cache:
+            gate_cache[version(library)] = run(library, run_dir / "gate" / f"{tag}_{version(library)}", "gate", "selection")
+        return gate_cache[version(library)]
+
+    for k in range(rounds):
+        it = run_dir / "rounds" / f"r{k + 1}"
+        first = k * episodes["learn"]
+        results = run(current, it / "practice", "learn", "practice", first)
+        if all(r.success for r in results):
+            _dump(it / "verdict.json", {"accepted": False, "reason": "practice succeeded on every layout; no review"})
+            break
+        packet = write_packet(it / "packet.md", k, success_by_task(results), [r for r in results if not r.success])
+        proposal = it / f"proposal_{reviewer.name}" / "library"
+        shutil.copytree(current, proposal)
+        returncode = reviewer.propose(proposal, packet, [task], task=task, round_dir=it.resolve().as_posix(),
+                                      first_layout=first, last_layout=first + episodes["learn"] - 1)
+        changes = changed_files(current, proposal)
+        problems = check(proposal, [task], [])
+        if not problems:
+            try:   # a library the router cannot load would fail every episode for a reason unrelated to its skills
+                prompt_parts(proposal, task)
+            except Exception as error:  # noqa: BLE001
+                problems.append(f"the router cannot load this library: {type(error).__name__}: {error}")
+        if returncode != 0:
+            verdict = Verdict(False, f"reviewer exited {returncode}", {}, {})
+        elif not changes:
+            verdict = Verdict(False, "reviewer changed nothing", {}, {})
+        elif problems:
+            verdict = Verdict(False, f"static check failed: {problems}", {}, {})
+        else:
+            layouts, base, candidate = _paired(gate(current, "base"), gate(proposal, "candidate"))
+            sides = [dict(layouts=layouts, successes=n, score=s) for n, s in (base, candidate)]
+            verdict = Verdict(bool(layouts) and candidate > base,
+                              f"successes and score {candidate} vs {base} on {len(layouts)} common layouts", *sides)
+        _dump(it / "verdict.json", verdict.to_json())
+        version_before = version(current)
+        if verdict.accepted:
+            current.rename(it / "library_before")
+            shutil.copytree(proposal, current)
+        with (run_dir / "ledger.jsonl").open("a", encoding="utf-8") as stream:
+            stream.write(json.dumps({"round": k + 1, "reviewer": reviewer.name, "version_before": version_before,
+                                     "version_after": version(current), "changed": changes,
+                                     "accepted": verdict.accepted, "reason": verdict.reason,
+                                     "practice_success": sum(r.success for r in results),
+                                     "practice_episodes": len(results)}) + "\n")
+    learned = version(current) != seed_version
+    after = run(current, run_dir / "test_after", "test", "test_after") if learned else before
+    layouts, base, final = _paired(before, after)
+    summary = {"task": task, "corpora": corpora, "library_changed": learned, "common_test_layouts": layouts,
+               "before": {"successes": base[0], "score": base[1], "episodes": len(before)},
+               "after": {"successes": final[0], "score": final[1], "episodes": len(after)}}
+    _dump(run_dir / "summary.json", summary)
+    return summary

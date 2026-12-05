@@ -1,0 +1,74 @@
+# Per-task practice: `rsl practice --config config/practice.local.yaml [--task TASK]`.
+# Copy to config/practice.local.yaml and edit paths. *.local.yaml is git-ignored.
+#
+# For each task, in its own run directory <run_dir>/<task>:
+#   1. the seed library is scored on the test layout group (before);
+#   2. each round the router practises on new layouts of the learn group, the reviewer proposes a library,
+#      and the proposal is kept only if it does strictly better on the gate group (more successes, or as
+#      many with a higher summed score);
+#   3. the final library is scored on the same test layouts (after).
+# The three published RoboDojo layout groups are used as in AMP1's few-shot protocol.
+seed_library: seeds/provided-skills
+run_dir: runs/practice/run1
+
+practice:
+  tasks: [general_pickup, stack_blocks, put_bottles_into_dustbin, build_tower, cover_blocks]
+  rounds: 3
+  corpora: {learn: robodojo-seed0, gate: robodojo-seed1, test: robodojo-seed2}
+  episodes: {learn: 5, gate: 5, test: 10}
+
+backend:
+  kind: native
+  max_calls: 20
+  simulator:
+    python: C:/path/to/isaac-sim-venv/Scripts/python.exe
+    source: C:/path/to/RoboDojo
+    bridge_source: C:/path/to/gpt-as-policy-upstream
+    graphics_api: d3d12
+    startup_timeout_s: 180
+    rpc_timeout_s: 300
+  router:
+    kind: chat
+    base_url: http://127.0.0.1:18090/v1
+    model: qwen3.5-9b
+    api_key_env: null
+    max_tokens: 600
+    temperature: 0.0
+    extra_body: {chat_template_kwargs: {enable_thinking: false}}
+
+# Only the first reviewer is used. `{task}`, `{round_dir}`, `{first_layout}` and `{last_layout}` in the
+# command and the instructions are filled in for every review; write literal braces doubled.
+reviewers:
+  - name: opus
+    timeout_s: 10800
+    command: [claude, -p, --model, claude-opus-5-5, --permission-mode, acceptEdits,
+              --allowedTools, "Read,Edit,Write,Glob,Grep,Bash(python tools/try_skill.py:*)",
+              --add-dir, "{round_dir}"]
+    instructions: |
+      ## This review is for one task: {task}
+
+      This library serves this one task only, so task-specific skills and a task note are welcome. The
+      layouts of the task differ between episodes (which objects, where they lie, clutter), and the library
+      will be scored on layouts neither you nor the router has seen: write for the task, not for one layout.
+
+      A task note and a task tool list go in tasks/{task}/router.json, for example
+        {{"note": "<short text the router reads every turn>",
+          "tools": {{"manipulate.pick_up": {{"skill": "manipulate.pick_up"}}}}}}
+      When that file exists the router sees ONLY the tools listed in it, so list every tool it needs.
+
+      ## Trying your skills in the simulator
+
+      You may run up to 8 simulator tries in this review. One try runs a fixed program on one practice
+      layout ({first_layout} to {last_layout}) of {task} with the library in your working directory. No
+      model routes it, so a try tests the skills alone. It prints every skill call with its result, and the
+      task's success and score.
+
+      1. Write the program to a file under {round_dir}/try_programs/ (not inside the library). One program
+         per router turn, turns separated by a line `# ---`; each program may make at most four skill calls.
+      2. Run exactly:
+         python tools/try_skill.py --config config/practice.local.yaml --task {task} --layout <N> --layouts {first_layout}-{last_layout} --library . --program <your file> --out {round_dir}/tries
+      3. Read what it prints. The full record of a try is in the folder named on its last line.
+
+      Use the tries to find out why the task fails and to confirm a change before you finish. Do not rely
+      on a change that has not succeeded in the simulator on at least two different layouts. Say in the
+      CHANGES section which tries you ran and what each showed.

@@ -8,7 +8,7 @@ from rsl import splits
 from rsl.backends import AmpBackend, EpisodeResult, FakeBackend, parse_amp_units
 from rsl.gate import compare
 from rsl.library import changed_files, check, snapshot, version
-from rsl.loop import evaluate, learn
+from rsl.loop import evaluate, learn, practice
 from rsl.reviewers import FunctionReviewer
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -91,6 +91,45 @@ def test_loop_accepts_a_useful_proposal_and_rejects_leaky_or_empty_ones(seed, tm
 
     summary = evaluate(SPLIT, final, tmp_path / "eval", backend)
     assert summary["corpus"] == "robodojo-seed2" and summary["per_task"]["cover_blocks"]["episodes"] == 10
+
+
+def test_practice_selects_on_a_second_layout_group_and_reports_on_a_third(seed, tmp_path):
+    def good(workdir, packet, train):
+        add_profile(workdir, train[0])
+
+    def solves_if_profiled(task, workspace):
+        return (workspace / "tasks" / task / "router.json").is_file()
+
+    backend = FakeBackend(solves_if_profiled)
+    summary = practice("cover_blocks", seed, tmp_path / "run", backend, FunctionReviewer("opus", good), rounds=2,
+                       episodes={"learn": 2, "gate": 3, "test": 4})
+    assert summary["before"] == {"successes": 0, "score": 0, "episodes": 4}
+    assert summary["after"] == {"successes": 4, "score": 0, "episodes": 4} and summary["library_changed"]
+    groups = [corpus for _, corpus, _, _ in backend.calls]
+    # test before, practice, base and candidate on the selection group, practice (all succeed: stop), test after
+    assert groups == ["robodojo-seed2", "robodojo-seed0", "robodojo-seed1", "robodojo-seed1", "robodojo-seed0",
+                      "robodojo-seed2"]
+    ledger = [json.loads(line) for line in (tmp_path / "run" / "ledger.jsonl").read_text().splitlines()]
+    assert [entry["accepted"] for entry in ledger] == [True]
+
+
+def test_practice_keeps_the_seed_library_when_a_proposal_does_not_do_better(seed, tmp_path):
+    def useless(workdir, packet, train):
+        (workdir / "harness" / "LESSONS.md").write_text("nothing learned\n")
+
+    backend = FakeBackend(lambda task, workspace: False)
+    summary = practice("cover_blocks", seed, tmp_path / "run", backend, FunctionReviewer("opus", useless), rounds=2,
+                       episodes={"learn": 2, "gate": 3, "test": 4})
+    assert not summary["library_changed"] and summary["after"] == summary["before"]
+    assert [corpus for _, corpus, _, _ in backend.calls].count("robodojo-seed2") == 1   # no second test run
+    ledger = [json.loads(line) for line in (tmp_path / "run" / "ledger.jsonl").read_text().splitlines()]
+    assert [entry["accepted"] for entry in ledger] == [False, False]
+
+
+def test_gate_rejects_a_comparison_with_unequal_episode_counts():
+    base = [EpisodeResult("make_kong", i, False) for i in range(3)]
+    cand = [EpisodeResult("make_kong", i, True) for i in range(2)]
+    assert not compare(base, cand).accepted
 
 
 def test_loop_refuses_an_existing_run_directory(seed, tmp_path):

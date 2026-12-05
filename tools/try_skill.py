@@ -1,4 +1,4 @@
-"""Let a skill author try a library in the simulator with a fixed program, on a practice layout of a train task.
+"""Let a skill author try a library in the simulator with a fixed program, on a practice layout of a practised task.
 
   python tools/try_skill.py --config CONFIG --task TASK --layout N --library DIR --program FILE --out ROOT
 
@@ -16,7 +16,9 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 from rsl import splits  # noqa: E402
+from rsl.backends import eval_seed_of  # noqa: E402
 from rsl.cli import _backend  # noqa: E402
+from rsl.loop import PRACTICE_CORPORA  # noqa: E402
 from rsl.library import check  # noqa: E402
 
 
@@ -32,11 +34,17 @@ def main():
     parser.add_argument("--layouts", default="0-4", help="practice layouts a try may use")
     options = parser.parse_args()
     config = yaml.safe_load(Path(options.config).read_text(encoding="utf-8"))
-    split = splits.load_split(ROOT / config["split"])
     low, high = (int(n) for n in options.layouts.split("-"))
-    if options.task not in split.train or not low <= options.layout <= high:
-        raise SystemExit(f"tries are limited to train tasks and practice layouts {options.layouts}")
-    problems = check(options.library, split.train, list(split.held_out))
+    if "practice" in config:   # per-task practice: the task's own library, on the layout group it practises on
+        allowed, held_out = config["practice"]["tasks"], []
+        profiles = [options.task]
+        group = eval_seed_of((config["practice"].get("corpora") or PRACTICE_CORPORA)["learn"])
+    else:
+        split = splits.load_split(ROOT / config["split"])
+        allowed, held_out, profiles, group = split.train, list(split.held_out), split.train, 0
+    if options.task not in allowed or not low <= options.layout <= high:
+        raise SystemExit(f"tries are limited to practised tasks and practice layouts {options.layouts}")
+    problems = check(options.library, profiles, held_out)
     if problems:
         raise SystemExit("fix the library first: " + "; ".join(problems))
     out = Path(options.out)
@@ -51,7 +59,7 @@ def main():
         {"tool": "run_program", "args": {"code": program}} for program in programs]}
     config["backend"]["max_calls"] = len(programs) + 1
     folder = out / f"{len(done) + 1:03d}"
-    result = _backend(config).run_one(options.task, 0, options.layout, Path(options.library).resolve(), folder)
+    result = _backend(config).run_one(options.task, group, options.layout, Path(options.library).resolve(), folder)
     episode = json.loads((folder / "episode.json").read_text(encoding="utf-8"))
     print(f"try {len(done) + 1} of {options.max_tries}: task success {result.success}, score {result.score}, "
           f"{episode['steps']} control steps, outcome: {episode['outcome']}")

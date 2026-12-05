@@ -20,6 +20,8 @@ def compare(baseline_results, candidate_results, max_task_drop=1, require_gain=F
     base, cand = success_by_task(baseline_results), success_by_task(candidate_results)
     if set(base) != set(cand):
         return Verdict(False, "baseline and candidate were run on different tasks", base, cand)
+    if any(base[task][1] != cand[task][1] for task in base):
+        return Verdict(False, "baseline and candidate have different episode counts", base, cand)
     base_total = sum(w for w, _ in base.values())
     cand_total = sum(w for w, _ in cand.values())
     drops = {task: base[task][0] - cand[task][0] for task in base if base[task][0] - cand[task][0] > max_task_drop}

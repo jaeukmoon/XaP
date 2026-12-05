@@ -76,13 +76,18 @@ class CommandReviewer:
         self.timeout_s = timeout_s
         self.instructions = instructions   # e.g. how this reviewer may try its skills in the simulator
 
-    def propose(self, workdir, packet, train):
+    def propose(self, workdir, packet, train, **fill):
+        """`fill` names this review (task, round_dir, first_layout, last_layout) for `{...}` fields in the
+        instructions and the command, so one configured reviewer serves every task and round."""
         prompt = PROMPT.format(train=", ".join(train), packet=packet, max_harness=MAX_HARNESS_CHARS)
-        if self.instructions:
-            prompt += "\n" + self.instructions.strip() + "\n"
+        instructions, command = self.instructions, self.command
+        if fill:
+            instructions, command = instructions.format(**fill), [part.format(**fill) for part in command]
+        if instructions:
+            prompt += "\n" + instructions.strip() + "\n"
         log = Path(workdir).parent / f"{self.name}.log"
         with log.open("w", encoding="utf-8") as stream:
-            completed = subprocess.run(self.command, input=prompt, text=True, encoding="utf-8", cwd=workdir,
+            completed = subprocess.run(command, input=prompt, text=True, encoding="utf-8", cwd=workdir,
                                        stdout=stream, stderr=subprocess.STDOUT, timeout=self.timeout_s)
         return completed.returncode
 
@@ -94,6 +99,6 @@ class FunctionReviewer:
         self.name = name
         self.edit = edit
 
-    def propose(self, workdir, packet, train):
+    def propose(self, workdir, packet, train, **fill):
         self.edit(Path(workdir), packet, train)
         return 0

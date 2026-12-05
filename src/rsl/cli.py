@@ -2,6 +2,7 @@
 import argparse
 import json
 from pathlib import Path
+import traceback
 
 import yaml
 
@@ -9,7 +10,7 @@ from . import splits
 from .backends import AmpBackend, NativeBackend
 from .catalog import load_catalog
 from .library import check
-from .loop import compare_checkpoints, evaluate, learn
+from .loop import compare_checkpoints, evaluate, learn, practice
 from .reviewers import CommandReviewer
 
 
@@ -57,6 +58,10 @@ def main(argv=None):
     paired.add_argument("--config", required=True)
     paired.add_argument("--out", required=True)
 
+    drill = sub.add_parser("practice", help="per task: practise on one layout group, select on a second, report on a third")
+    drill.add_argument("--config", required=True)
+    drill.add_argument("--task", help="one task of the config's practice list; default: all of them in order")
+
     one = sub.add_parser("episode", help="run one native episode with the backend's router (smoke test)")
     one.add_argument("--config", required=True)
     one.add_argument("--task", required=True)
@@ -75,6 +80,26 @@ def main(argv=None):
                                  Path(args.out).resolve())
         print(json.dumps(vars(result), indent=2))
         return 0
+    if args.command == "practice":
+        config = yaml.safe_load(Path(args.config).read_text(encoding="utf-8"))
+        plan = config["practice"]
+        if args.task and args.task not in plan["tasks"]:
+            raise SystemExit(f"{args.task} is not in the config's practice tasks")
+        spec = config["reviewers"][0]
+        reviewer = CommandReviewer(spec["name"], spec["command"], spec.get("timeout_s", 3600), spec.get("instructions", ""))
+        failed = []
+        for task in [args.task] if args.task else plan["tasks"]:
+            # One task must not cost the others: its error is kept beside its run and the next task starts.
+            try:
+                summary = practice(task, config["seed_library"], Path(config["run_dir"]) / task, _backend(config),
+                                   reviewer, plan["rounds"], plan.get("corpora"), plan.get("episodes"))
+                print(json.dumps(summary, indent=2), flush=True)
+            except Exception as error:  # noqa: BLE001
+                failed.append(task)
+                Path(config["run_dir"]).mkdir(parents=True, exist_ok=True)
+                (Path(config["run_dir"]) / f"{task}.error.txt").write_text(traceback.format_exc(), encoding="utf-8")
+                print(f"{task} stopped: {type(error).__name__}: {error}", flush=True)
+        return 1 if failed else 0
     if args.command == "split":
         if args.strategy == "stratified":
             split = splits.stratified(args.name, args.test_fraction, args.seed)
