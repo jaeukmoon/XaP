@@ -10,7 +10,7 @@ from . import splits
 from .backends import AmpBackend, NativeBackend
 from .catalog import load_catalog
 from .library import check
-from .loop import compare_checkpoints, evaluate, learn, practice
+from .loop import ReviewerUnavailable, compare_checkpoints, evaluate, learn, practice
 from .reviewers import CommandReviewer
 
 
@@ -61,6 +61,7 @@ def main(argv=None):
     drill = sub.add_parser("practice", help="per task: practise on one layout group, select on a second, report on a third")
     drill.add_argument("--config", required=True)
     drill.add_argument("--task", help="one task of the config's practice list; default: all of them in order")
+    drill.add_argument("--resume", action="store_true", help="continue an interrupted run in the same run directory")
 
     one = sub.add_parser("episode", help="run one native episode with the backend's router (smoke test)")
     one.add_argument("--config", required=True)
@@ -88,16 +89,24 @@ def main(argv=None):
         spec = config["reviewers"][0]
         reviewer = CommandReviewer(spec["name"], spec["command"], spec.get("timeout_s", 3600), spec.get("instructions", ""))
         failed = []
+        root = Path(config["run_dir"])
         for task in [args.task] if args.task else plan["tasks"]:
+            if args.resume and (root / task / "summary.json").is_file():
+                print(f"{task}: already finished", flush=True)
+                continue
             # One task must not cost the others: its error is kept beside its run and the next task starts.
             try:
-                summary = practice(task, config["seed_library"], Path(config["run_dir"]) / task, _backend(config),
-                                   reviewer, plan["rounds"], plan.get("corpora"), plan.get("episodes"))
+                summary = practice(task, config["seed_library"], root / task, _backend(config), reviewer,
+                                   plan["rounds"], plan.get("corpora"), plan.get("episodes"), resume=args.resume)
                 print(json.dumps(summary, indent=2), flush=True)
+            except ReviewerUnavailable as error:
+                # The next task would meet the same reviewer: stop here and continue later with --resume.
+                print(f"STOPPED, resume later with --resume: {error}", flush=True)
+                return 2
             except Exception as error:  # noqa: BLE001
                 failed.append(task)
-                Path(config["run_dir"]).mkdir(parents=True, exist_ok=True)
-                (Path(config["run_dir"]) / f"{task}.error.txt").write_text(traceback.format_exc(), encoding="utf-8")
+                root.mkdir(parents=True, exist_ok=True)
+                (root / f"{task}.error.txt").write_text(traceback.format_exc(), encoding="utf-8")
                 print(f"{task} stopped: {type(error).__name__}: {error}", flush=True)
         return 1 if failed else 0
     if args.command == "split":

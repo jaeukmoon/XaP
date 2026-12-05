@@ -203,8 +203,22 @@ class NativeBackend:
         return EpisodeResult(task, layout, success, outcome.get("native_score"), summary["calls"],
                              record["wall_s"], str(output))
 
+    @staticmethod
+    def finished(task, layout, output):
+        """The result of an episode that an interrupted batch already completed in `output`, or None."""
+        for folder in (Path(output) / task, Path(output) / "reset_retry" / task):
+            record = folder / f"{layout:04d}" / "episode.json"   # written last, so it marks a complete episode
+            if record.is_file():
+                data = json.loads(record.read_text(encoding="utf-8"))
+                native = data["native"]
+                success = bool(native.get("valid_for_success_rate") and native.get("native_success"))
+                return EpisodeResult(task, layout, success, native.get("native_score"), data["calls"],
+                                     data["wall_s"], str(record.parent))
+        return None
+
     def run(self, tasks, corpus, episodes, workspace, output, first_layout=0):
         eval_seed = eval_seed_of(corpus)
+        import time
         from .native.experiment_metadata import export
         results, invalid = [], []
         for task in tasks:
@@ -213,9 +227,16 @@ class NativeBackend:
                 # RoboDojo cannot settle some cluttered layouts at reset ("UnStableError"), and the simulator
                 # sometimes hangs while starting. A layout that fails twice this way has no episode: it is
                 # written to invalid_layouts.json and left out of the results, never counted as a failure.
+                done = self.finished(task, layout, output)
+                if done:
+                    results.append(done)
+                    continue
                 for attempt, folder in enumerate((Path(output) / task, Path(output) / "reset_retry" / task), 1):
+                    episode = folder / f"{layout:04d}"
+                    if episode.exists():   # left unfinished by an interrupted batch: keep it, out of the way
+                        episode.rename(episode.with_name(f"{episode.name}.interrupted_{int(time.time())}"))
                     try:
-                        results.append(self.run_one(task, eval_seed, layout, workspace, folder / f"{layout:04d}"))
+                        results.append(self.run_one(task, eval_seed, layout, workspace, episode))
                         break
                     except (RuntimeError, TimeoutError) as error:
                         unstable = "UnStableError" in str(error)

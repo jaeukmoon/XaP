@@ -7,8 +7,10 @@ statically check its proposal, then compare it against the current library on fr
 import json
 from pathlib import Path
 import shutil
+import subprocess
+import time
 
-from .backends import success_by_task
+from .backends import EpisodeResult, success_by_task
 from .gate import Verdict, compare
 from .library import changed_files, check, snapshot, version
 from .native.program import prompt_parts
@@ -36,9 +38,9 @@ def _run_batch(backend, tasks, corpus, episodes, workspace, output, stage, first
     """Keep the identity of this measurement with its episode logs."""
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
-    with (output / "batch_context.json").open("x", encoding="utf-8") as stream:
-        json.dump(dict(stage=stage, corpus=corpus, first_layout=first_layout,
-                       episodes_per_task=episodes), stream, indent=2)
+    if not (output / "batch_context.json").exists():   # it exists when an interrupted batch is continued
+        _dump(output / "batch_context.json", dict(stage=stage, corpus=corpus, first_layout=first_layout,
+                                                  episodes_per_task=episodes))
     return backend.run(tasks, corpus, episodes, workspace, output, first_layout=first_layout)
 
 
@@ -233,52 +235,106 @@ def _paired(base, candidate):
                       for rows in (base, candidate))
 
 
-def practice(task, seed_library, run_dir, backend, reviewer, rounds, corpora=None, episodes=None):
+class ReviewerUnavailable(RuntimeError):
+    """The reviewer delivered no proposal (for example its usage limit ran out). Resume the run later."""
+
+
+def practice(task, seed_library, run_dir, backend, reviewer, rounds, corpora=None, episodes=None, resume=False):
     """Learn a library for one task and report it on layouts of that task it never practised.
 
     Each round the router practises on new layouts of the learn group, the reviewer proposes a library, and
     the proposal replaces the current one only if it does strictly better on the gate group: more successes,
     or as many with a higher summed score. The test group is run twice only, with the seed library before
     any practice and with the final library after it, on the same layouts.
+
+    With `resume`, an interrupted run continues in its directory: finished batches and finished episodes
+    are read back, a review that did not finish is asked again, and nothing that finished is run twice.
+    A reviewer that fails or changes nothing stops the run instead of costing a round.
     """
     corpora, episodes = corpora or PRACTICE_CORPORA, episodes or PRACTICE_EPISODES
     if len(set(corpora.values())) != 3:
         raise ValueError("Practice, selection and test need three different layout groups")
     run_dir = Path(run_dir)
-    if run_dir.exists():
-        raise FileExistsError(f"{run_dir} exists; use a fresh run directory")
-    current = snapshot(seed_library, run_dir / "library", [task])
-    problems = check(current, [task], [])
+    if run_dir.exists() and not resume:
+        raise FileExistsError(f"{run_dir} exists; resume it or use a fresh run directory")
+    seed, current, ledger = run_dir / "seed_library", run_dir / "library", run_dir / "ledger.jsonl"
+
+    def copy_in(make, destination):
+        """Create a directory in one step, so an interruption never leaves half of it in place."""
+        staging = destination.with_name(destination.name + ".incoming")
+        if staging.exists():
+            shutil.rmtree(staging)
+        make(staging)
+        staging.rename(destination)
+
+    def aside(path):
+        """Keep what an interrupted step left, out of the way."""
+        if path.exists():
+            path.rename(path.with_name(f"{path.name}.interrupted_{int(time.time())}"))
+
+    if not seed.exists():
+        copy_in(lambda to: snapshot(seed_library, to, [task]), seed)
+    problems = check(seed, [task], [])
     if problems:
         raise ValueError(f"Seed library fails static checks: {problems}")
-    seed_version = version(current)
+    if not current.exists() and not list(run_dir.glob("rounds/*/library_before")):
+        copy_in(lambda to: snapshot(seed, to, [task]), current)
 
     def run(library, folder, group, stage, first_layout=0):
-        workspace = snapshot(library, folder / "workspace", [task])
-        results = _run_batch(backend, [task], corpora[group], episodes[group], workspace, folder / "out", stage, first_layout)
+        if (folder / "results.json").is_file():
+            return [EpisodeResult(**row) for row in json.loads((folder / "results.json").read_text(encoding="utf-8"))]
+        if not (folder / "workspace").exists():
+            folder.mkdir(parents=True, exist_ok=True)
+            copy_in(lambda to: snapshot(library, to, [task]), folder / "workspace")
+        results = _run_batch(backend, [task], corpora[group], episodes[group], folder / "workspace", folder / "out",
+                             stage, first_layout)
         _dump(folder / "results.json", _results_json(results))
         return results
 
-    before = run(current, run_dir / "test_before", "test", "test_before")
-    gate_cache = {}
+    def adopt(it, proposal):
+        """Replace the current library with an accepted proposal; safe to repeat after an interruption."""
+        if not (it / "library_before").exists():
+            current.rename(it / "library_before")
+        if not current.exists():
+            copy_in(lambda to: shutil.copytree(proposal, to), current)
 
-    def gate(library, tag):
-        if version(library) not in gate_cache:
-            gate_cache[version(library)] = run(library, run_dir / "gate" / f"{tag}_{version(library)}", "gate", "selection")
-        return gate_cache[version(library)]
+    def log(**entry):
+        with ledger.open("a", encoding="utf-8") as stream:
+            stream.write(json.dumps(entry) + "\n")
 
+    before = run(seed, run_dir / "test_before", "test", "test_before")
+    finished = {json.loads(line)["round"] for line in ledger.read_text(encoding="utf-8").splitlines()} if ledger.exists() else set()
     for k in range(rounds):
         it = run_dir / "rounds" / f"r{k + 1}"
+        review = it / f"proposal_{reviewer.name}"
+        proposal = review / "library"
+        if k + 1 in finished:
+            continue
+        if (it / "library_before").exists():   # interrupted while adopting an accepted proposal
+            adopt(it, proposal)
+            log(round=k + 1, reviewer=reviewer.name, accepted=True, version_after=version(current),
+                reason="adoption completed after an interruption")
+            continue
         first = k * episodes["learn"]
         results = run(current, it / "practice", "learn", "practice", first)
         if all(r.success for r in results):
             _dump(it / "verdict.json", {"accepted": False, "reason": "practice succeeded on every layout; no review"})
             break
-        packet = write_packet(it / "packet.md", k, success_by_task(results), [r for r in results if not r.success])
-        proposal = it / f"proposal_{reviewer.name}" / "library"
-        shutil.copytree(current, proposal)
-        returncode = reviewer.propose(proposal, packet, [task], task=task, round_dir=it.resolve().as_posix(),
-                                      first_layout=first, last_layout=first + episodes["learn"] - 1)
+        if not (review / "review_done.json").is_file():
+            for leftover in (review, it / "tries", it / "try_programs"):
+                aside(leftover)
+            packet = write_packet(it / "packet.md", k, success_by_task(results), [r for r in results if not r.success])
+            shutil.copytree(current, proposal)
+            try:
+                returncode = reviewer.propose(proposal, packet, [task], task=task, round_dir=it.resolve().as_posix(),
+                                              first_layout=first, last_layout=first + episodes["learn"] - 1)
+            except subprocess.TimeoutExpired:
+                returncode = "after its time limit"
+            if returncode != 0 or not changed_files(current, proposal):
+                raise ReviewerUnavailable(f"{task} round {k + 1}: the reviewer exited {returncode} and "
+                                          f"{'changed nothing' if returncode == 0 else 'did not finish'}; "
+                                          f"see {review / (reviewer.name + '.log')}")
+            _dump(review / "review_done.json", {"returncode": returncode})
         changes = changed_files(current, proposal)
         problems = check(proposal, [task], [])
         if not problems:
@@ -286,29 +342,22 @@ def practice(task, seed_library, run_dir, backend, reviewer, rounds, corpora=Non
                 prompt_parts(proposal, task)
             except Exception as error:  # noqa: BLE001
                 problems.append(f"the router cannot load this library: {type(error).__name__}: {error}")
-        if returncode != 0:
-            verdict = Verdict(False, f"reviewer exited {returncode}", {}, {})
-        elif not changes:
-            verdict = Verdict(False, "reviewer changed nothing", {}, {})
-        elif problems:
+        if problems:
             verdict = Verdict(False, f"static check failed: {problems}", {}, {})
         else:
-            layouts, base, candidate = _paired(gate(current, "base"), gate(proposal, "candidate"))
+            layouts, base, candidate = _paired(run(current, run_dir / "gate" / version(current), "gate", "selection"),
+                                               run(proposal, run_dir / "gate" / version(proposal), "gate", "selection"))
             sides = [dict(layouts=layouts, successes=n, score=s) for n, s in (base, candidate)]
             verdict = Verdict(bool(layouts) and candidate > base,
                               f"successes and score {candidate} vs {base} on {len(layouts)} common layouts", *sides)
         _dump(it / "verdict.json", verdict.to_json())
         version_before = version(current)
         if verdict.accepted:
-            current.rename(it / "library_before")
-            shutil.copytree(proposal, current)
-        with (run_dir / "ledger.jsonl").open("a", encoding="utf-8") as stream:
-            stream.write(json.dumps({"round": k + 1, "reviewer": reviewer.name, "version_before": version_before,
-                                     "version_after": version(current), "changed": changes,
-                                     "accepted": verdict.accepted, "reason": verdict.reason,
-                                     "practice_success": sum(r.success for r in results),
-                                     "practice_episodes": len(results)}) + "\n")
-    learned = version(current) != seed_version
+            adopt(it, proposal)
+        log(round=k + 1, reviewer=reviewer.name, version_before=version_before, version_after=version(current),
+            changed=changes, accepted=verdict.accepted, reason=verdict.reason,
+            practice_success=sum(r.success for r in results), practice_episodes=len(results))
+    learned = version(current) != version(seed)
     after = run(current, run_dir / "test_after", "test", "test_after") if learned else before
     layouts, base, final = _paired(before, after)
     summary = {"task": task, "corpora": corpora, "library_changed": learned, "common_test_layouts": layouts,

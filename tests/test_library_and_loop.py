@@ -8,7 +8,7 @@ from rsl import splits
 from rsl.backends import AmpBackend, EpisodeResult, FakeBackend, parse_amp_units
 from rsl.gate import compare
 from rsl.library import changed_files, check, snapshot, version
-from rsl.loop import evaluate, learn, practice
+from rsl.loop import ReviewerUnavailable, evaluate, learn, practice
 from rsl.reviewers import FunctionReviewer
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -124,6 +124,34 @@ def test_practice_keeps_the_seed_library_when_a_proposal_does_not_do_better(seed
     assert [corpus for _, corpus, _, _ in backend.calls].count("robodojo-seed2") == 1   # no second test run
     ledger = [json.loads(line) for line in (tmp_path / "run" / "ledger.jsonl").read_text().splitlines()]
     assert [entry["accepted"] for entry in ledger] == [False, False]
+
+
+def test_practice_stops_when_the_reviewer_fails_and_resumes_without_repeating_finished_work(seed, tmp_path):
+    class LimitedReviewer:
+        name, calls = "opus", 0
+
+        def propose(self, workdir, packet, train, **fill):
+            self.calls += 1
+            if self.calls == 1:
+                return 1   # for example: usage limit reached
+            add_profile(workdir, train[0])
+            return 0
+
+    backend = FakeBackend(lambda task, workspace: (workspace / "tasks" / task / "router.json").is_file())
+    reviewer, sizes = LimitedReviewer(), {"learn": 2, "gate": 3, "test": 4}
+    with pytest.raises(ReviewerUnavailable):
+        practice("cover_blocks", seed, tmp_path / "run", backend, reviewer, rounds=2, episodes=sizes)
+    assert not (tmp_path / "run" / "ledger.jsonl").exists()   # the failed review cost no round
+    with pytest.raises(FileExistsError):
+        practice("cover_blocks", seed, tmp_path / "run", backend, reviewer, rounds=2, episodes=sizes)
+    summary = practice("cover_blocks", seed, tmp_path / "run", backend, reviewer, rounds=2, episodes=sizes, resume=True)
+    assert summary["after"]["successes"] == 4 and summary["library_changed"]
+    groups = [corpus for _, corpus, _, _ in backend.calls]
+    assert groups.count("robodojo-seed2") == 2 and groups[:2] == ["robodojo-seed2", "robodojo-seed0"]
+    assert groups[2:4] == ["robodojo-seed1", "robodojo-seed1"]   # the first practice batch was not run again
+    assert len(list((tmp_path / "run" / "rounds" / "r1").glob("proposal_opus.interrupted_*"))) == 1
+    again = practice("cover_blocks", seed, tmp_path / "run", backend, reviewer, rounds=2, episodes=sizes, resume=True)
+    assert again == summary and len(backend.calls) == len(groups)   # a finished run is only read back
 
 
 def test_gate_rejects_a_comparison_with_unequal_episode_counts():

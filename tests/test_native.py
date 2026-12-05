@@ -287,6 +287,18 @@ def test_batch_retries_an_unstable_scene_reset_once(monkeypatch, tmp_path):
     assert lost == [{"task": "general_pickup", "layout": 0, "reason": "simulator did not start twice"}]
     with pytest.raises(RuntimeError, match="INSUFFICIENT_DATA"):
         backend.run(["general_pickup"], "robodojo-seed0", 1, tmp_path / "ws", tmp_path / "hang_only")
+    # An interrupted batch is continued: a finished episode is read back, an unfinished folder is set aside.
+    batch = tmp_path / "interrupted" / "general_pickup"
+    (batch / "0000").mkdir(parents=True)
+    (batch / "0000" / "episode.json").write_text(json.dumps(
+        {"calls": 3, "wall_s": 9.0, "native": {"valid_for_success_rate": True, "native_success": True, "native_score": 1.0}}))
+    (batch / "0001" / "native").mkdir(parents=True)
+    ran = []
+    monkeypatch.setattr(backend, "run_one", lambda task, seed, layout, ws, out: ran.append(layout) or
+                        EpisodeResult(task, layout, False, 0.0, 1, 1.0, str(out)))
+    continued = backend.run(["general_pickup"], "robodojo-seed0", 2, tmp_path / "ws", tmp_path / "interrupted")
+    assert ran == [1] and [(r.layout, r.success, r.turns) for r in continued] == [(0, True, 3), (1, False, 1)]
+    assert len(list(batch.glob("0001.interrupted_*"))) == 1
     monkeypatch.setattr(backend, "run_one", lambda *a: (_ for _ in ()).throw(RuntimeError("simulator crashed")))
     with pytest.raises(RuntimeError, match="simulator crashed"):
         backend.run(["general_pickup"], "robodojo-seed0", 1, tmp_path / "ws", tmp_path / "third")
