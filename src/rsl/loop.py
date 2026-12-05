@@ -12,7 +12,7 @@ import time
 
 from .backends import EpisodeResult, success_by_task
 from .gate import Verdict, compare
-from .library import changed_files, check, snapshot, version
+from .library import PARTS, changed_files, check, snapshot, version
 from .native.program import prompt_parts
 from .practice_batches import read_practice_batches
 from .reviewers import write_packet
@@ -298,6 +298,14 @@ def practice(task, seed_library, run_dir, backend, reviewer, rounds, corpora=Non
         if not current.exists():
             copy_in(lambda to: shutil.copytree(proposal, to), current)
 
+    def library_only(review, proposal):
+        """Move what the reviewer's own tools left beside the library parts (a `.claude` folder of hook
+        records, for example) out of the proposal. It is kept next to it; it is no part of the library."""
+        for entry in list(proposal.iterdir()):
+            if entry.name not in PARTS:
+                (review / "outside_library").mkdir(exist_ok=True)
+                entry.rename(review / "outside_library" / f"{entry.name}_{int(time.time())}")
+
     def log(**entry):
         with ledger.open("a", encoding="utf-8") as stream:
             stream.write(json.dumps(entry) + "\n")
@@ -330,13 +338,15 @@ def practice(task, seed_library, run_dir, backend, reviewer, rounds, corpora=Non
                                               first_layout=first, last_layout=first + episodes["learn"] - 1)
             except subprocess.TimeoutExpired:
                 returncode = "after its time limit"
+            library_only(review, proposal)
             if returncode != 0 or not changed_files(current, proposal):
                 raise ReviewerUnavailable(f"{task} round {k + 1}: the reviewer exited {returncode} and "
                                           f"{'changed nothing' if returncode == 0 else 'did not finish'}; "
                                           f"see {review / (reviewer.name + '.log')}")
             _dump(review / "review_done.json", {"returncode": returncode})
+        library_only(review, proposal)
         changes = changed_files(current, proposal)
-        problems = check(proposal, [task], [])
+        problems = check(proposal, [task], []) if changes else ["the reviewer changed nothing in the library"]
         if not problems:
             try:   # a library the router cannot load would fail every episode for a reason unrelated to its skills
                 prompt_parts(proposal, task)

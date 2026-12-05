@@ -96,6 +96,8 @@ def test_loop_accepts_a_useful_proposal_and_rejects_leaky_or_empty_ones(seed, tm
 def test_practice_selects_on_a_second_layout_group_and_reports_on_a_third(seed, tmp_path):
     def good(workdir, packet, train):
         add_profile(workdir, train[0])
+        (workdir / ".claude" / "verify").mkdir(parents=True)   # hook records of the reviewer's own tool
+        (workdir / ".claude" / "verify" / "evidence.json").write_text("{}")
 
     def solves_if_profiled(task, workspace):
         return (workspace / "tasks" / task / "router.json").is_file()
@@ -111,6 +113,8 @@ def test_practice_selects_on_a_second_layout_group_and_reports_on_a_third(seed, 
                       "robodojo-seed2"]
     ledger = [json.loads(line) for line in (tmp_path / "run" / "ledger.jsonl").read_text().splitlines()]
     assert [entry["accepted"] for entry in ledger] == [True]
+    assert ledger[0]["changed"] == ["tasks/cover_blocks/router.json"]   # the tool's own files are no change
+    assert len(list((tmp_path / "run" / "rounds" / "r1" / "proposal_opus" / "outside_library").iterdir())) == 1
 
 
 def test_practice_keeps_the_seed_library_when_a_proposal_does_not_do_better(seed, tmp_path):
@@ -132,8 +136,10 @@ def test_practice_stops_when_the_reviewer_fails_and_resumes_without_repeating_fi
 
         def propose(self, workdir, packet, train, **fill):
             self.calls += 1
+            (workdir / ".claude").mkdir()
+            (workdir / ".claude" / "session.jsonl").write_text("{}")
             if self.calls == 1:
-                return 1   # for example: usage limit reached
+                return 0   # usage limit reached: the tool wrote its own records, the library is unchanged
             add_profile(workdir, train[0])
             return 0
 
