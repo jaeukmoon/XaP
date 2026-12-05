@@ -49,7 +49,8 @@ content. `HANDOFF.md` holds procedures; this file holds what happened and what w
   a finished review. Tests 67 passed, 1 skipped.
 - Run state repaired without deleting: `ledger.jsonl` renamed `ledger.before_recheck.jsonl`, rounds 2 and
   3 renamed `r2.superseded_*`, `r3.superseded_*` (their practice ran with a library that may now be
-  replaced). Round 1's finished review is judged again on resume. Resumed 20:38 through the launcher.
+  replaced). Round 1's finished review is judged again on resume. Resumed 20:31 through the launcher; the
+  selection batch of the seed library started (`gate/9d421a115cf7`).
 - Lesson for per-task practice with a Claude Code reviewer: the reviewer and this assistant share one
   5-hour usage limit; a review with 8 simulator tries used most of one window.
 
