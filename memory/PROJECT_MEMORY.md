@@ -32,6 +32,26 @@ content. `HANDOFF.md` holds procedures; this file holds what happened and what w
 
 ## Log (newest first)
 
+### 2026-12-05 16:30 KST, Home Windows DESKTOP-IJSE4FQ
+
+**User direction and a gap in the Google harness study: no task that was never practised is tested.**
+
+- User statement: the direction this project should take is the Google harness study (arXiv 2611.34778).
+- Keyword search over the whole HTML text, appendices included: no evaluation on a held-out task. Every
+  reported test is on unseen layouts or seeds, or under visual, position or instruction shifts, of a task
+  whose code was written for it and usually evolved on its own training episodes; the trained policies are
+  the benchmark's own fine-tunes.
+- Nearest evidence inside the study: code written with zero rollouts on the task (round 0) scores 50.3
+  against 88.9 and 91.7 after gated evolution rounds; on 10 RoboDojo tasks unevolved code scores 27.0
+  (Flash), 23.7 (Sonnet), 36.5 (Opus). Helper functions and lessons from other tasks of the same
+  benchmark lift round-0 code by 7.3 points (43.5 -> 50.8, 143 cells). A shared tool bank evolved for
+  four rounds matches eight rounds of per-task code evolution. In all of these a frontier model still
+  writes the code of the tested task.
+- Consequence: this project's test (a task never practised, a 9B router, a shared library) is outside
+  what the study measures. Open choice for the user: adopt the study's protocol (practise each test task
+  on training layouts, test on unseen layouts) or keep the held-out-task test as this project's own
+  question.
+
 ### 2026-12-05 16:10 KST, Home Windows DESKTOP-IJSE4FQ
 
 **Correction: AMP1 against the Google harness study on RoboDojo, matched setting.**
