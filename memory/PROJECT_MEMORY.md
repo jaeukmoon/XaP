@@ -32,6 +32,27 @@ content. `HANDOFF.md` holds procedures; this file holds what happened and what w
 
 ## Log (newest first)
 
+### 2026-12-05 21:10 KST, Home Windows DESKTOP-IJSE4FQ
+
+**Five-task practice run stopped by the user; it continues on the company machine.**
+
+- Stopped at 21:08 KST during general_pickup round 1's selection: the seed library scored 3/5 (score 3.0)
+  on layout group 1, layouts 0-4; Opus's round-1 proposal 3/4 (score 3.0) with layout 4 cut off mid-episode
+  (it would be set aside and rerun on resume). Before practice on the test group (layout group 2, layouts
+  0-9): 1 success in 8 valid episodes. Nothing judged or adopted yet; no other task started.
+- Ended: the launcher, the run, the simulator and the Qwen server. The lock file was removed and the stop
+  is marked in `five_tasks_1.log`. The home run directory
+  `D:/RoboDojoExperiments/step_router_runs/practice/five_tasks_1` is kept and can still be resumed here
+  with `resume_five_tasks_1.cmd`.
+- For the company machine: the code is on branch `step-router-outside-skills` of
+  github.com/jaeukmoon/XaP (resume support a24d26a and later). Copy `config/practice.example.yaml` to
+  `config/practice.local.yaml` and set the simulator paths, the router endpoint and the reviewer command
+  for that machine; run `rsl practice --config config/practice.local.yaml`, then `--resume` after any stop.
+  The home run directory is not on the company machine, so a company run starts fresh. The simulator
+  needs the IsaacLab and cuRobo submodules of the RoboDojo checkout installed into its venv.
+- On ending the processes, a PowerShell filter on command lines also matched several of this session's
+  own stale Git Bash tool shells and ended them; no other program was affected.
+
 ### 2026-12-05 20:40 KST, Home Windows DESKTOP-IJSE4FQ
 
 **Run stopped at the Opus usage limit; a bug had thrown away round 1's proposal unjudged. Fixed, resumed.**
