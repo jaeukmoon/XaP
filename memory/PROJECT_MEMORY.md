@@ -32,6 +32,25 @@ content. `HANDOFF.md` holds procedures; this file holds what happened and what w
 
 ## Log (newest first)
 
+### 2026-12-05 17:25 KST, Home Windows DESKTOP-IJSE4FQ
+
+**Simulator restored; five-task practice run started (user approved the download and the plan).**
+
+- Recovery: `git submodule update --init --depth 1 third_party/IsaacLab third_party/curobo` in
+  `C:/AI/robodojo/RoboDojo-f57e163` (IsaacLab afca7b09 = version 0.54.3, cuRobo d17b54ce), then
+  `pip install --no-deps --no-build-isolation -e` of `third_party/IsaacLab/source/isaaclab` and
+  `third_party/curobo` into `Documents/Codex/robodojo-sim51-env`. cuRobo needs no compiler: its CUDA
+  kernels are compiled at run time unless `CUROBO_USE_PYBIND=1`. The simulator venv now depends on the
+  benchmark checkout under `C:/AI/robodojo`, no longer on a dated Codex workspace folder.
+- Check: one general_pickup episode on layout group 2, layout 0, ran as a valid scored attempt (200 steps,
+  score 0, 224 s including first-run kernel compilation).
+- Run started 17:25 KST in the background: `rsl practice --config config/practice.local.yaml`, run
+  directory `runs/practice/five_tasks_1` (= `D:/RoboDojoExperiments/step_router_runs/practice/five_tasks_1`),
+  log `D:/RoboDojoExperiments/step_router_runs/practice/five_tasks_1.log`. Order: general_pickup,
+  stack_blocks, put_bottles_into_dustbin, build_tower, cover_blocks. Per task: `summary.json` (before and
+  after on the test group), `ledger.jsonl` (one line per round), `rounds/rN/verdict.json`; a crashed task
+  leaves `<task>.error.txt` in the run directory. The run cannot resume inside a task.
+
 ### 2026-12-05 17:10 KST, Home Windows DESKTOP-IJSE4FQ
 
 **User decision: practise the same task, test on other layouts of it. Per-task practice loop added. Simulator cannot start.**
