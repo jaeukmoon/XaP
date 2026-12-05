@@ -32,6 +32,40 @@ content. `HANDOFF.md` holds procedures; this file holds what happened and what w
 
 ## Log (newest first)
 
+### 2026-12-05 15:50 KST, Home Windows DESKTOP-IJSE4FQ
+
+**Dustbin comparison finished; reading of the Google harness study (arXiv 2611.34778).**
+
+- Dustbin (test task, evaluation only), Qwen3.5-9B, plan-first routing, seed 0, final counts. Before
+  learning: 0/4 valid episodes (layouts 0, 2, 3, 4; layout 1 was lost three times to simulator start-up
+  hangs), one successful pick, no successful put. After the Opus pickup learning: 0/5, no successful pick.
+  This replaces the 0/3 against 0/3 of the entry below. The plan and the skill composition were right in
+  every episode; the failures are arm reach, locating the dustbin while holding a bottle, and unstable
+  grasps. The pickup learning did not transfer and made picking on dustbin no better.
+- Paper read on the user's request: "Toward Agentic Robotics: A Large-Scale Study of Harness Design for
+  Robot-Use Agents", arXiv 2611.34778, code google-research/x-as-policies. Read from the abstract and
+  the HTML body text; appendices and figures not read. What matters for this project:
+  - A language model that sets gripper poses directly fails, also the strongest one with high reasoning
+    effort. On two-arm RoboDojo direct gripper poses fail across language models and calling a trained
+    manipulation policy (pi0.5) restores execution.
+  - 15 frozen trained policies are used as tools: six pi0.5 fine-tunes, three MME-VLA variants, pi0,
+    RLDX-1, Xiaomi-Robotics-1, DM0.5, WALL-OSS-1.0-lite and the world action model Awomo-0.5I.
+  - RoboDojo rows of the results table (42 tasks; numbers read from flattened table text, so the column
+    meaning is my inference): pi0.5 alone 9.6 -> 28.1 with the best harness; DM0.5 19.6 -> 31.1;
+    Awomo-0.5I 29.6 (official leaderboard) -> 53.2 with a pool of three language models and run-time
+    rescue; WALL-OSS-1.0-lite 35.0 -> 62.2.
+  - RoboDojo is RGB-only in the paper as well. Perception there comes from Grounding DINO, SAM 2 and
+    CoTracker3, and metric depth from Depth Anything V2 calibrated against known robot and table
+    geometry. Evolution uses training seeds 100 and above and tests on seed 0.
+  - A revision is accepted only when training success rises without major regressions; without that
+    check unverified edits lowered test accuracy on RoboDojo. About four evolution rounds.
+- My interpretation, not measured here: this project has no trained manipulation policy, so the language
+  models and their code decide every hand position, which is the setting the paper reports as failing.
+  It matches what the dustbin and pickup records show (right plans, failed reach and grasp).
+- Not decided by the user: whether to add a trained manipulation policy as a tool. Still open from the
+  entry below: the gate accepts no-gain proposals, four gate episodes cannot show a gain, no inner trace
+  of a skill call that never returns, start-up hangs.
+
 ### 2026-12-04 19:35 KST, Home Windows DESKTOP-IJSE4FQ
 
 **Plan-first routing, pre-provided skills, Opus learning with simulator tries (branch step-router-outside-skills).**
