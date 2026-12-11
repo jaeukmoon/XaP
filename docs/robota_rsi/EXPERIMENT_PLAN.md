@@ -66,15 +66,32 @@ code calls a large runtime that no card defines.
 | Tools registered through `@macro(dict(name=..., description=..., ...))` | 31 | `carry`, `pick`, `place` |
 
 Consequence: moving the cards onto our own adapter would mean rewriting about 900 hidden definitions, which is a
-rewrite, not a port. Stage 1 therefore runs the cards inside NVIDIA's own runtime:
+rewrite, not a port. Stage 1 therefore runs the cards inside NVIDIA's own runtime.
 
-1. The demo release (`robota-demo.tar.gz`) runs `robota run robodojo stack_blocks --model ...`, so it should contain
-   that runtime. Check this first (Phase 0, step 2).
-2. If it does not, the runtime arrives with the full code (announced for about 2026-12-22). Until then, do the work
-   that does not need it: model serving checks, the no-harness baselines, and the LIBERO adapter.
+## Where that runtime is: the demo release (inspected 2026-12-11)
 
-`self._call_vla` and `self._pear_ik` show the runtime also has VLA and PEAR paths. Keep them off: in every Stage 1
-arm, the LLM controller makes all decisions. Log any call that reaches a VLA and treat that episode as invalid.
+`robota-demo.tar.gz` (SHA-256 `574447078ad63ced6cb12b0fefecc8c55815055c67b91e93dfa7bef68494e900`, matches
+`SHA256SUMS`) was downloaded on the home machine, unpacked and read; nothing in it was run. It holds 252 files and no
+links or absolute paths.
+
+| Finding | Detail |
+| --- | --- |
+| The runtime is there, compiled | `runtime/pilot_v9/pilot.cpython-311-x86_64-linux-gnu.so` (59 MB, Cython) for RoboDojo; `runtime/libero/pilot.cpython-310-...so` plus `luh` and `pear` modules for LIBERO. No Python source: the image check fails if any `.py` appears in the core folder |
+| The hidden modules are inside it | Module names in the RoboDojo core include `pilot.rapid_h3` (the cards' `h3`), `pilot.robodojo_env` and `pilot.robodojo_runner` (`rd`), `pilot.robodojo_pyrua_kin` (`kin`), `pilot.robodojo_sight` (`sight`), `pilot.robodojo_locate`, `pilot.robodojo_sam3`, `pilot.rapid_depth`, `pilot.bench_profile`, `pilot.knowhow`, `pilot.playbook`, `pilot.llm`, `pilot.vla` |
+| Version | `setup/VERSION`: "Robota demo v1 (2026-12-09): compiled demo (core v5 7cb8a33, uh 2.9z63; PEAR LIBERO env, codewm) on RoboDojo c3af1ac; adapters RoboDojo, LIBERO" |
+| RoboDojo pin | Docker image `FROM robodojo:c3af1ac` (`setup/Dockerfile`, `ARG BASE`); assets `RoboDojo-Benchmark/RoboDojo` at `35ab585879d4fa4349b752923c2575ae8e4be599`, "the revision its leaderboard evaluation used" |
+| Model connection | `--model anthropic:MODEL@effort`, `openai:MODEL@effort` with `OPENAI_BASE_URL` (any OpenAI-compatible server, e.g. vLLM), or `openrouter:VENDOR/MODEL`. Keys come from a mode-600 secrets file. Models without a list price count as USD 0 |
+| VLA off | The RoboDojo episode script aborts unless the run is "rgb, v2, step fixes, no VLA" (`rd.RD_VLA_SERVER` empty) |
+| Tasks | `runtime/pilot_v9/tasks_robodojo.json`: 54 entries = all 42 RoboDojo tasks + 12 randomized variants, each with its instruction and a 100-turn limit. All 27 tasks of section 3 and all 15 excluded tasks are runnable |
+| LIBERO | Compiled LIBERO adapter (one Panda arm, robosuite) for suites `libero_10` (LIBERO-Long), `libero_goal`, `libero_spatial`, `libero_object`, `libero_90`. LIBERO-PRO appears only as a PEAR environment config, not as a `robota` suite |
+| Episode limits | Hard model-cost cap per episode (`--usd`, default 2), 6,300 s wall (`P1_EP_S`), 32,768 output tokens per call (`RAPID_MAX_TOKENS`) |
+| Layouts | `--layout N` (default 30) within layout set `PILOT_RD_LAYOUT_SET` (default 1); how these map to RoboDojo's seed groups is not documented |
+| Strategy text | Compiled into the core (likely `pilot.knowhow` / `pilot.playbook`); not readable as a file. Every run folder keeps the turns, the reasoning and the pictures the model saw, and `robota export RUN` writes an episode as chat-format JSONL, so the prompt the model received can be read from the first episode |
+| No-harness mode | `robota compare` shows "the same task with and without the harness" and labels the second "none: the model drives the arm with act()". The episode script accepts modes `both`, `pose` and `tools`; which one is the no-harness mode must be confirmed in Phase 0 |
+| One-decision check | `robota decide --model M --task TEXT --image PNG` runs one real harness decision without the simulator and reports whether the model made a valid native-tool call |
+| Requirements | Linux x86_64, one NVIDIA GPU (about 24 GB for simulator and perception per RoboDojo episode, model not included), about 200 GB disk, 1-2 hours for `./robota setup`, Hugging Face access to `facebook/sam3` |
+
+So Stage 1 needs no port and no waiting: build the demo image, point it at our model servers, and run.
 
 ## Controllers
 
@@ -85,13 +102,18 @@ arm, the LLM controller makes all decisions. Log any call that reaches a VLA and
 | Opus 5.5 | Anthropic API | Reasoning high, as in the paper | Comparison videos only |
 
 DeepSeek-V4.1-Flash facts from its model card (read 2026-12-11): multimodal mixture-of-experts with 552B backbone
-parameters and 8B / 16B activated parameters (the card lists both), 1M-token context. The release ships no Jinja
-chat template. Prompts must be encoded with the repository's `encoding/encoding.py`, or with `deepseek-recipe`
-(Rust with Python bindings). `deepseek-recipe` converts Chat Completions requests, including tool calls and thinking,
-into DeepSeek's prompt format. Check in Phase 0 whether vLLM or SGLang serves this architecture; RAX's README reports
-it on vLLM with 4 x H200. If the company cannot host it, use DeepSeek's hosted API only if company policy allows
-sending simulator images outside. Otherwise drop DeepSeek and record why. Both open models go through the five
-serving checks in section 8.
+parameters and 8B / 16B activated parameters (the card lists both), 1M-token context, reasoning effort 1-100.
+Serving: **use the DeepSeek endpoint the company already runs** (decided 2026-12-11); we do not host it. Record its
+base URL, served model name and model revision in `configs/stage1/deepseek_published.yaml`, and run the five serving
+checks of section 8 against it, like Qwen4.
+
+How each controller reaches NVIDIA's runtime (its `--model` syntax): Qwen4 as `openai:Qwen/Qwen4-35B-A3B@xhigh` with
+`OPENAI_BASE_URL` set to our vLLM server; DeepSeek as `openai:<the company endpoint's served model name>@<effort>` with
+`OPENAI_BASE_URL` set to the company DeepSeek endpoint; Opus as `anthropic:claude-opus-5-5@high`. The runtime reads one
+`OPENAI_BASE_URL` per run, so run the Qwen4 and DeepSeek arms as separate batches. The core is compiled, so how it turns `@effort` into a request field is not visible.
+In Phase 0, log the raw requests at the vLLM server and confirm that Qwen4 receives `reasoning_effort: xhigh` and
+DeepSeek effort 100. If the field is missing or wrong, add it at the server (a vLLM default chat-template argument, or
+a small proxy that rewrites the request), not in NVIDIA's code.
 
 ## Evaluation sets
 
@@ -102,14 +124,16 @@ serving checks in section 8.
 | Never-seen benchmark | LIBERO-Long, 10 tasks x 5 initial states, the paper's protocol | 50 | New tasks and a new robot (single Panda arm) | Opus 56% without, 80% with the harness |
 | Optional extension | LIBERO-PRO (perturbed LIBERO) | Decide after LIBERO-Long | Robustness to perturbations | None |
 
-Never-seen RoboDojo tasks. Only `deposit_coin` has no physics defect in the paper's list. In Phase 0, read the
+Never-seen RoboDojo tasks. All 15 are in the runtime's task list (`tasks_robodojo.json`), with their instructions.
+Only `deposit_coin` has no physics defect in the paper's list. In Phase 0, read the
 release notes of the company's RoboDojo pin and mark which of the 14 defects are fixed there. Report two groups
 separately: "clean" (`deposit_coin` plus every task whose defect is fixed) and "defect" (the rest). Read the defect
 group only as a lower bound. The harness and strategy stay exactly as published: no task-specific hints.
 
-LIBERO-Long. The paper reached LIBERO through a new adapter and profile (Eq. 6). Use NVIDIA's LIBERO adapter if the
-runtime includes it. If not, write `robota_repro/adapters/libero.py` (capture, state, move, grip, plan on robosuite's
-Panda) and a profile. Success is LIBERO's own check.
+LIBERO-Long. The paper reached LIBERO through a new adapter and profile (Eq. 6). The demo includes that adapter in
+compiled form: `robota run libero_10 TASK --model M --trial N`. Success is LIBERO's own check. The paper's protocol
+uses 5 unseen initial states per task; map them to `--trial 0-4` and record the mapping. LIBERO-PRO is not a `robota`
+suite, so it stays optional.
 
 ## Arms
 
@@ -121,11 +145,14 @@ Panda) and a profile. Success is LIBERO's own check.
 | `deepseek_alone` | DeepSeek-V4.1-Flash | None, same as above | All |
 | `opus_video` | Opus 5.5 | Published harness | 2 video episodes |
 
-`qwen4_alone` on known tasks is the same run as Stage 2's arm A0, so Stage 2 reuses it.
+Run the alone arms inside the same runtime, in its no-harness mode (the `act()` arm of `robota compare`), so both
+arms share the simulator, cameras and episode limits. Use our own `robota_repro/controller/no_harness.py` only if
+that mode cannot be selected. `qwen4_alone` on known tasks is the same run as Stage 2's arm A0, so Stage 2 reuses
+it.
 
-Strategy text. Use NVIDIA's strategy if the demo contains it (Phase 0, step 3). Otherwise the controller sees the
-published tool descriptions plus items 1, 2, 3 and 5 of the strategy template in section 7. Leave out item 4, the
-task-type recipes. Freeze that text, hash it, and use the same text for every arm.
+Strategy text. NVIDIA's strategy is compiled into the core and is used as is for every arm; nothing is added. Read
+it once from the first episode's export (`robota export`), store its hash, and check that the hash is the same in every
+later episode.
 
 ## Comparison videos (Opus 5.5)
 
@@ -140,34 +167,41 @@ task-type recipes. Freeze that text, hash it, and use the same text for every ar
 
 ## Code to write for Stage 1
 
+NVIDIA's runtime is used unchanged. Our code only drives it, serves the models and reads its results.
+
 ```text
-tools/extract_robota_tools.py          section 4.5: cards -> one .py per part + MANIFEST.json
-tools/check_robota_runtime.py          lists every name the cards use but do not define, and where the demo defines it
-robota_repro/stage1/run_published.py   runs one (arm, task, seed, layout) through NVIDIA's runtime; converts its log
-                                       to our decisions.jsonl / episodes.jsonl schema (section 6)
-robota_repro/stage1/videos.py          side-by-side videos with decision subtitles
-robota_repro/controller/clients.py     shared with Stage 2: vLLM OpenAI-compatible (Qwen4), DeepSeek (encoding.py or
-                                       deepseek-recipe), Anthropic (Opus); one interface
-robota_repro/controller/no_harness.py  the alone arms (section 6)
-robota_repro/adapters/libero.py        only if the runtime has no LIBERO adapter
-configs/stage1/<arm>.yaml              one file per arm in the table above
+tools/extract_robota_tools.py          section 4.5: cards -> one .py per part + MANIFEST.json (reference only)
+robota_repro/stage1/run_published.py   one (arm, task, layout) -> `robota run robodojo TASK --model M --layout N --usd X`
+                                       or `robota run libero_10 TASK --model M --trial N`; batches several episodes through
+                                       the episode script's OP_RUNS="layout:rep:mode:task ..." with PARALLEL
+robota_repro/stage1/collect.py         run folder -> our decisions.jsonl / episodes.jsonl schema (section 6); reads the
+                                       turns, the tool calls and results, the reasoning, the cost and the success flag
+robota_repro/stage1/videos.py          side-by-side videos from each run's video.mp4, with decision subtitles
+robota_repro/stage1/request_log.py     a pass-through proxy in front of vLLM that logs each request's reasoning field
+                                       and can set it (Phase 0, step 6)
+configs/stage1/<arm>.yaml              one file per arm in the table above: model string, base URL, mode, usd cap
 ```
 
-If NVIDIA's runtime calls only Anthropic, add an OpenAI-compatible client for vLLM and a DeepSeek client at its
-model-call point. Keep that change as a local diff in `third_party/robota_published/PORT_NOTES.md`; it is never
-committed (no license).
+Never commit anything from the demo (no license); `third_party/robota_published/` stays git-ignored.
 
 ## Stage 1 procedure and gates
 
 1. **Phase 0, environment (about 2 days).**
-   1. Fetch the published artifacts (section 4.5) and run the extractor. Gate: 46 tools, every part parses.
-   2. Runtime check: `tools/check_robota_runtime.py <demo dir> <cards dir>`. Gate: the `h3` and `rd` modules exist in
-      the demo and every import in the cards resolves there. If not, follow the fallback above.
-   3. Find in the demo the system prompt the runtime sends (the strategy), the RoboDojo commit it builds, and the code
-      that turns `--model` into a model client. Record each path and hash.
-   4. RoboDojo version: run on the company pin. If the runtime needs more than configuration changes to use it,
-      record the diff. If that proves impossible, run on the demo's pin and label every number with it.
-   5. Serve both open models; run the five serving checks of section 8 for each.
+   1. Fetch the published artifacts (section 4.5); run the extractor. Gate: 46 tools, every part parses.
+   2. Build the demo image with `./robota setup`. First try the company RoboDojo pin as the base image
+      (`ARG BASE` in `setup/Dockerfile`). Gate: `setup/check.sh` passes, including both core self-tests. If it fails on
+      the company pin, build on `robodojo:c3af1ac` (the version the core was compiled and tested against) and label
+      every Stage 1 number with it.
+   3. Layouts: find out what `--layout N` and `PILOT_RD_LAYOUT_SET` select, and how they map to RoboDojo's seed
+      groups. Fix the final-score layouts as 10 layouts of one set that the demo does not use by default (the default
+      is layout 30 of set 1), and record the mapping in `configs/stage1/layouts.yaml`.
+   4. No-harness mode: confirm which episode mode (`both`, `pose`, `tools`) gives the `act()`-only arm, from the
+      replay of `robota compare` or a one-episode test.
+   5. Serve Qwen4 with vLLM; point DeepSeek at the company endpoint. Run the five serving checks of section 8 for
+      each. For check 3 (tool-call validity),
+      use `robota decide --model M --task TEXT --image PNG` on 50 saved head images from different tasks.
+   6. Reasoning field: put `request_log.py` in front of each server and confirm what the core sends for `@effort`
+      (section "Controllers").
 2. **Phase 1, smoke test and videos (1-2 days).** Opus on `stack_blocks` (seed 2, layout 0), then Qwen4 and DeepSeek
    on the same layout; then all three on `pack_objects_into_box`. Gate: six episodes with valid logs and videos;
    tool-call validity at least 98% for each open model.
@@ -199,7 +233,7 @@ direct-reuse numbers, noting that the paper's RoboDojo layouts were development 
 | Opus comparison videos | 2, plus up to 2 retries | Under USD 5 |
 | Open-model RoboDojo episodes | 1,360 known-task + 600 never-seen-task = 1,960 | GPU only; about 330 simulator-hours, about 41 hours wall with 8 simulators in parallel |
 | Open-model LIBERO-Long episodes | 200 | GPU only; small |
-| GPUs for serving | | Qwen4: 2 x 80 GB (section 8). DeepSeek: about 4 x H200 or 8 x 80 GB, confirm in Phase 0 |
+| GPUs for serving | | Qwen4: 2 x 80 GB (section 8). DeepSeek: the company's existing endpoint |
 
 # Stage 2 — Reproduce the training (after the Stage 1 gate)
 
@@ -375,7 +409,7 @@ do not wait for them.
 | Same files, direct URL | `https://robota-ai.github.io/robota-rsi/assets/code/<tool>.json` | — | Identical; use if `git clone` is blocked |
 | Tool catalogue | `tools.html` in the same repository, the `var TOOLS=[...]` array | — | Name, family, tag and one-line description for all 46 cards |
 | Full report with figures | `assets/robota-rsi-report.pdf` in the same repository | 13 MB | The paper's figures, which we have read only as captions |
-| Demo release v1 (2026-12-09) | `https://github.com/robota-ai/robota-rsi/releases/download/v1/robota-demo.tar.gz` | 38,925,215 bytes | Runnable demo: `./robota setup`; `./robota start` (needs `ANTHROPIC_API_KEY`); `robota run robodojo stack_blocks --model ...`; `robota decide ... -o train.jsonl`. Contents not inspected yet |
+| Demo release v1 (2026-12-09) | `https://github.com/robota-ai/robota-rsi/releases/download/v1/robota-demo.tar.gz` | 38,925,215 bytes | Runnable demo: `./robota setup`; `./robota start` (needs `ANTHROPIC_API_KEY`); `robota run robodojo stack_blocks --model ...`; `robota decide ... -o train.jsonl`. Inspected 2026-12-11: holds the compiled runtime (Stage 1, "Where that runtime is") |
 | | `https://github.com/robota-ai/robota-rsi/releases/download/v1/robota-preview.tar.gz` | 9,272,757 bytes | Replay-only demo: `./robota compare`, `./robota video`, `./robota run` |
 | | `https://github.com/robota-ai/robota-rsi/releases/download/v1/SHA256SUMS` | 173 bytes | Checksums for both archives |
 | Full code (not released yet) | `https://github.com/robota-ai/robota` | `main` = `a818d4b5d72cb2c52b99f8662c1a2ab2a335ff12`: README and images only | Check weekly; when it lands, pin the commit and compare with section 4.5 files |
@@ -753,8 +787,8 @@ ends below 30% (the rebuild is too weak to test transfer).
 | Risk | Effect on the result | Mitigation |
 | --- | --- | --- |
 | Our rebuild is weaker than NVIDIA's harness | A small Qwen4 gain could reflect a weak harness, not weak transfer | A3 checked against 49.4%; Stage 1 measures NVIDIA's published harness on the same 34 configurations and layouts |
-| NVIDIA's runtime is not in the demo release | Stage 1 cannot run the published tools (they call about 900 unpublished definitions) | Stage 1 Phase 0 step 2 decides; meanwhile serving checks, alone arms and the LIBERO adapter; the full code is announced for about 2026-12-22 |
-| DeepSeek-V4.1-Flash cannot be hosted | One of the two open controllers is missing | Hosted API only if company policy allows images to leave; otherwise report Qwen4 alone and record why |
+| NVIDIA's compiled runtime does not build on the company RoboDojo pin | Stage 1 numbers would come from another simulator version | Build on `robodojo:c3af1ac`, the core's tested version, and label every number with it |
+| The compiled core sends the wrong reasoning field to vLLM | Qwen4 or DeepSeek would run at a lower reasoning setting than decided | Stage 1 Phase 0 step 6: log and, if needed, set the field in a proxy at the server |
 | Published code leaks into the held-out harness | Q2 would no longer be held-out | H_train reviser never sees `third_party/`; copy check in `rsi/checks.py` (section 4.5) |
 | `xhigh` reasoning is slow | Episodes hit the 90-minute budget before 100 decisions | Phase 0 check 4; more vLLM replicas, not a lower setting |
 | RoboDojo version differs from the paper's | The paper (leaderboard read 2026-12-07) probably used the 2026-12-01 "Verified" release; absolute numbers may not match | Use the company code's pinned version (decided); report it next to every number; never change it mid-study |
@@ -776,7 +810,8 @@ Decided (all 2026-12-11):
       new layouts and on never-seen tasks (RoboDojo's 15 excluded tasks, LIBERO-Long). Stage 2 starts after the
       Stage 1 gate.
 - [x] Opus 5.5 in Stage 1: comparison videos only (2 tasks, 1 episode each).
-- [x] DeepSeek-V4.1-Flash: `reasoning_effort` 100.
+- [x] DeepSeek-V4.1-Flash: `reasoning_effort` 100; use the endpoint the company already serves.
+- [x] Stage 1 runs NVIDIA's compiled runtime from the demo release unchanged (inspected 2026-12-11).
 
 No open decisions remain.
 
