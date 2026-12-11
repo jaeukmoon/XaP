@@ -17,6 +17,9 @@ native tools) lets the open model Qwen4-35B-A3B control RoboDojo tasks, includin
 | Arms A0, A1, A2, A3, A4, A5 (Q1 transfer, Q2 held-out) | **Run** |
 | Loop 3 post-training, arms A6/A7, Phase 6, hypothesis H3 | **Deferred** — kept below so the design is not lost |
 | RoboDojo version | **Use the version the company code is already pinned to**; write that commit and asset revision into `configs/` in Phase 0 and never change it mid-study |
+| Start | **Now**, without waiting for the full code release; fetch NVIDIA's already-published tool source and demo in Phase 0 (section 4.5) |
+| Qwen4 reasoning | **`xhigh`** for all main arms |
+| Loop 1 references | **Opus 5.5 task-specific runs**, as in the paper; nothing from AMP1 |
 
 ## 1. Goal and hypotheses
 
@@ -39,8 +42,9 @@ Hypotheses, fixed before any run:
 
 ## 2. What Robota-RSI specifies and what it leaves out
 
-Code is announced as "coming in two weeks" (about 2026-12-22) at github.com/robota-ai/robota. Build from the facts
-below; treat every "not stated" item as our own recorded choice.
+The full code is announced as "coming in two weeks" (about 2026-12-22) at github.com/robota-ai/robota, but the real
+source of every harness tool and a demo release are already public (section 4.5). We start now without waiting.
+Build from the facts below; treat every "not stated" item as our own recorded choice.
 
 **The harness.** H = (P, L): P is a strategy (natural-language instructions), L an executable library. All source
 tasks share one H. Episode memory resets between runs; P and L persist.
@@ -80,9 +84,9 @@ strategy changes, the library stays fixed, and each task has its own copy.
 | The 27 task names | Reconstructed in section 3 from the 15 named exclusions; category counts match exactly |
 | Strategy text, reviser prompts, "calling guidance" | Written by us; templates in section 7 |
 | Pre-training iterations, cost, wall clock | 10 iterations maximum, stop after 3 without improvement |
-| "Stronger task-specific reference runs" | Best Opus traces per task from short task-specific runs (3 updates), or AMP1 `fewshot_best5` notebooks |
-| Full list of 42 native tools | 19 names known; the rest are produced by our consolidation step |
-| Recovery count R_i, check tolerances, contact epsilon | R_i = 2 (from the blog's carry sketch), placement tolerance 2 cm, epsilon 1 cm; tune on train tasks only |
+| "Stronger task-specific reference runs" | Best Opus traces per task from short task-specific runs (3 updates) |
+| Full list of 42 native tools | Now published: 46 tool cards with real source (section 4.5); our own library is still grown by our consolidation step |
+| Recovery count R_i, check tolerances, contact epsilon | R_i = 2 and placement tolerance 2 cm, both confirmed by the published `carry` source (`tries` default 2, `tolerance` default 2 cm); epsilon 1 cm (ours); tune on train tasks only |
 | Microbenchmark start states, rollout counts | 20 start states per skill; selection on 1 episode per configuration |
 | PEAR serving, context, function-calling mode | Not reused; Qwen4 settings in section 8 |
 | RoboDojo commit and step limits | The company code's pinned version; the benchmark's native step limits |
@@ -170,8 +174,87 @@ task with the same contact type, so a failure there is not read as "no transfer"
 | A6 | Qwen4 | H_train, then 30 strategy updates per held-out task by an Opus reviser reading Qwen4 traces | Held-out 7 | Q3 main | Deferred |
 | A7 | Qwen4 | Base tools only, then the same 30 updates | Held-out 7 | Q3 control ("from scratch") | Deferred |
 
-When the official Robota-Harness is released, add A2-official: Qwen4 with NVIDIA's harness on all 34 configurations,
-to separate our rebuild's quality from the transfer question.
+Added in Phase 5: **A2-published**, Qwen4 driving NVIDIA's published tool library (section 4.5) with the strategy from
+our H_all, on all 34 configurations. It separates our rebuild's quality from the transfer question without waiting
+for the full release. When the full release also publishes NVIDIA's strategy text, rerun it with their strategy as
+A2-official.
+
+## 4.5 Published Robota artifacts to fetch (Phase 0)
+
+Checked 2026-12-11 from the home machine: NVIDIA has already published the real Python source of every Robota-Harness
+tool (it is what the project's tools page shows behind "Click to View"), the full report with figures, and a demo
+release. Still unpublished: the training loops, the learned strategy text and the reviser prompts (full code "coming
+in two weeks"). We do not wait for them.
+
+| What | Exact location | Pin / size | Contents |
+| --- | --- | --- | --- |
+| Learned tool source | `https://github.com/robota-ai/robota-rsi.git`, folder `assets/code/` | `main` = `287d195962c2267b3723b88c475299d92d0ee066` (2026-12-11); tag `v1` = `d4ad6ba15f65d1d103f77152b6e2553ab230b3ed` | 46 files `<tool>.json`, one per tool card, format `{"tool": "<name>", "parts": [{"label": "...", "code": "<python source>"}]}`. Example: `carry.json` (61 KB) has parts `carry` (56 lines, the `@macro` wrapper with description and arguments) and `_carry_impl` (717 lines) |
+| Same files, direct URL | `https://robota-ai.github.io/robota-rsi/assets/code/<tool>.json` | — | Identical; use if `git clone` is blocked |
+| Tool catalogue | `tools.html` in the same repository, the `var TOOLS=[...]` array | — | Name, family, tag and one-line description for all 46 cards |
+| Full report with figures | `assets/robota-rsi-report.pdf` in the same repository | 13 MB | The paper's figures, which we have read only as captions |
+| Demo release v1 (2026-12-09) | `https://github.com/robota-ai/robota-rsi/releases/download/v1/robota-demo.tar.gz` | 38,925,215 bytes | Runnable demo: `./robota setup`; `./robota start` (needs `ANTHROPIC_API_KEY`); `robota run robodojo stack_blocks --model ...`; `robota decide ... -o train.jsonl`. Contents not inspected yet |
+| | `https://github.com/robota-ai/robota-rsi/releases/download/v1/robota-preview.tar.gz` | 9,272,757 bytes | Replay-only demo: `./robota compare`, `./robota video`, `./robota run` |
+| | `https://github.com/robota-ai/robota-rsi/releases/download/v1/SHA256SUMS` | 173 bytes | Checksums for both archives |
+| Full code (not released yet) | `https://github.com/robota-ai/robota` | `main` = `a818d4b5d72cb2c52b99f8662c1a2ab2a335ff12`: README and images only | Check weekly; when it lands, pin the commit and compare with section 4.5 files |
+
+Fetch (Phase 0, company machine; paths relative to the root of this repository):
+
+```bash
+mkdir -p third_party/robota_published && cd third_party/robota_published
+git clone https://github.com/robota-ai/robota-rsi.git site
+git -C site checkout 287d195962c2267b3723b88c475299d92d0ee066
+mkdir -p release_v1 && cd release_v1
+for f in robota-demo.tar.gz robota-preview.tar.gz SHA256SUMS; do
+  curl -fL -O "https://github.com/robota-ai/robota-rsi/releases/download/v1/$f"
+done
+sha256sum -c SHA256SUMS
+mkdir -p demo preview
+tar -xzf robota-demo.tar.gz -C demo && tar -xzf robota-preview.tar.gz -C preview
+```
+
+Then write and run `tools/extract_robota_tools.py <site>/assets/code <site>/tools.html third_party/robota_published/tools`.
+It writes one file per part, `third_party/robota_published/tools/<tool>/<label>.py`, and
+`third_party/robota_published/tools/MANIFEST.json` with, per tool: family, tag and description parsed from
+`tools.html`, part labels, line counts, and the SHA-256 of the source JSON. Gate: 46 tools, every part non-empty,
+every `.py` parses with `ast.parse`.
+
+Handling:
+
+- Add `third_party/robota_published/` to `.gitignore`. The `robota-rsi` repository has no LICENSE file at the pinned
+  commit, so NVIDIA's code stays on the local machine and is never committed to our repository or copied into our
+  `library/`.
+- The demo archives are third-party code that asks for an API key. List their contents and read the entry script
+  before running anything from them, and run them only in their own directory.
+
+Published tool list. These are 46 cards; the paper counts 42 native tools, and 4 cards run only inside other tools.
+Tags are as the page gives them. The page does not define "base". Our reading is that "base" marks the starting
+tools that existed before self-improvement; confirm this in the report PDF before relying on it.
+
+| Family | Tools (tag) |
+| --- | --- |
+| Perception / geometry (14) | `locate` (base), `locate_all`, `observe` (base), `back_project` (base), `triangulate` (base), `heights`, `grid_cells`, `row_end`, `row_views`, `watch_order`, `wait_for_change`, `await_turn`, `wait` (base), `measure_hand` (switch) |
+| Planning (7) | `reach` (not offered), `plan_to` (base), `move_ee` (base), `home` (base), `act` (base), `register_program` (base), `run_program` (base) |
+| Manipulation (19) | `pick`, `grasp`, `place`, `drop_in`, `pour`, `insert`, `carry` (shared skill), `carry_both` (switch), `stand_up` (shared skill), `tip_over`, `catch` (switch), `push`, `push_to`, `push_bar`, `press`, `shut` (switch), `advance`, `parallel` (switch), `wrap_up` (not offered) |
+| Verification (3) | `grip_check`, `placement_check`, `depth_check` (all "inside tools") |
+| Local recovery (3) | `nudge`, `park`, `repick` (bounded recovery, "inside tools") |
+
+How we use them. NVIDIA learned these tools on all 27 tasks, which include our 6 held-out tasks. Two consequences follow.
+
+1. **The held-out question (Q2) stays clean.** Nothing from the published code may enter H_train. The H_train reviser
+   runs in a working copy that does not contain `third_party/`. `rsi/checks.py` rejects a proposal that shares any 5
+   consecutive non-blank lines with an extracted file.
+2. **Primitives may follow only the base tools.** Our hand-written primitive layer (section 6) may port the tools
+   tagged "base" (`locate`, `observe`, `back_project`, `triangulate`, `wait`, `plan_to`, `move_ee`, `home`, `act`,
+   `register_program`, `run_program`), but only after the report confirms that these existed before self-improvement.
+   Until then, write the primitives from the paper's equations. Use the published base tools only to check
+   interfaces: argument names, units (the published tools use cm) and return fields.
+3. **A2-published (Phase 5, Q1 only)** is Qwen4 driving the published library with our H_all strategy on all 34
+   configurations. If the demo runtime can load our RoboDojo version, run the published tools inside it. Otherwise,
+   port them onto our adapter and log every change in `third_party/robota_published/PORT_NOTES.md`; that file is
+   local and not committed.
+4. **Skill comparison after Loop 2.** For each of our consolidated skills, record the closest published tool and how
+   their stages, checks and retry counts differ. This is evidence for the novelty and patent comparison, not a
+   tuning signal.
 
 ## 5. System to build
 
@@ -288,7 +371,7 @@ robot state and history.
 Log one JSON line per decision to `runs/<arm>/<task>/<layout>/decisions.jsonl`:
 
 ```json
-{"run_id": "...", "arm": "A2", "harness_hash": "sha256...", "model": "Qwen/Qwen4-35B-A3B", "reasoning_effort": "high",
+{"run_id": "...", "arm": "A2", "harness_hash": "sha256...", "model": "Qwen/Qwen4-35B-A3B", "reasoning_effort": "xhigh",
  "task": "stack_blocks", "config": "standard", "seed": 2, "layout": 3, "t": 5,
  "tool": "carry", "arguments": {"object": "red block", "target": "blue block"},
  "result": {"status": "ok", "measured": {"error_cm": 1.1}},
@@ -312,7 +395,9 @@ high, USD 4 cap per episode.
 
 1. **References, once.** For each task, run a short task-specific loop (3 updates, 2 episodes each, seed 0 layouts
    0-4) and keep the best-scoring trace per layout. These stand in for the paper's "stronger task-specific reference
-   runs". Alternative if cost is tight: AMP1's `fewshot_best5` practice notebooks for the same task ids.
+   runs" (paper, pre-training section: the shared-harness reviser compares each task's trace with a stronger
+   task-specific run on the same layout). Controller and reviser are both Opus 5.5, so the references come from the
+   same model family as the paper's. Estimated extra cost about USD 160.
 2. **Practice.** Each iteration k runs H_k once per configuration on seed 0, layout k mod 5 (25 episodes for H_train,
    34 for H_all).
 3. **Evidence pack per task.** Score; the decision trace as rows (tool, arguments, status, failed stage, reason);
@@ -386,7 +471,7 @@ Image and video input. 1,048,576-token context. Apache-2.0.
 | Engine | vLLM, OpenAI-compatible server (card: `vllm serve Qwen/Qwen4-35B-A3B`; flags from the vLLM recipe page) | Our clients already speak this API |
 | Precision and GPUs | BF16 on 2 x 80 GB (tensor parallel 2) as the reference; an FP8 build on 1 x 80 GB only after Phase 0 shows equal tool-call validity | About 114 GB of BF16 weights |
 | max-model-len | 262,144 | One episode is about 0.8M tokens in total, but each request carries only the trimmed history |
-| Reasoning | `chat_template_kwargs: {reasoning_effort: "high"}` for all main arms; `"off"` as a separate speed run on A2 only | The paper ran base Qwen at its highest setting; "high" is the card's default |
+| Reasoning | `chat_template_kwargs: {reasoning_effort: "xhigh"}` for all main arms (decided 2026-12-11); `"off"` as a separate speed run on A2 only | The paper ran base Qwen at its highest setting; `xhigh` is Qwen4's highest |
 | Sampling (thinking) | temperature 1.0, top_p 0.95, top_k 20, min_p 0, presence_penalty 0 | Card's recommendation |
 | Tool calls | Native function calling if vLLM's recipe names a parser that works; otherwise structured output: a JSON schema of {name: enum of tool names, arguments: object}, validated against the chosen tool's schema | The card names no tool-call or reasoning parser |
 | Images per decision | Current head + two wrist images, long side 1024 px; earlier turns keep text only | Keeps each request small |
@@ -399,7 +484,9 @@ Phase 0 checks, all logged, before any experiment episode:
 2. Vision: on 5 saved RoboDojo head images, Qwen4 names the objects and their colours correctly in at least 4.
 3. Tool calls: 50 saved decision states replayed with the full tool list. At least 98% must name a real tool with
    arguments that pass the schema. Below that, switch to structured output and repeat.
-4. Latency: median model time per decision at reasoning high, under 15 s with 4 episodes running at once.
+4. Latency: median model time per decision at reasoning `xhigh` with 4 episodes running at once, recorded. If it is
+   over 30 s, the 90-minute episode budget binds before the 100-decision budget: report how often, and raise the
+   number of vLLM replicas rather than lowering the reasoning setting.
 5. Determinism note: record vLLM version, model revision hash, GPU type and seed for every run.
 
 ## 9. Evaluation protocol
@@ -415,6 +502,7 @@ sees the same layouts, so results are paired by (configuration, layout).
 | A3 Opus + H_all consolidated | 340 | Opus loops for H_all |
 | A4 Qwen4 + H_train consolidated | 90 (7 held-out + 2 diagnostic configurations) | 0 |
 | A5 Opus + H_train consolidated | 90 | Opus loops for H_train |
+| A2-published Qwen4 + published tools + our H_all strategy | 340 | 0 |
 | A6, A7 (deferred) | 70 each | 868 each (Qwen4) |
 
 **Metrics per episode.** Native success (RoboDojo's own criterion); task score in 0-1 (RoboDojo's partial credit);
@@ -444,9 +532,9 @@ official release may cover Q1 for us. Each phase ends with a working, logged sys
 gate passes.
 
 1. **Phase 0, environment (about 2 days).** Linux GPU machine; RoboDojo plus Isaac Sim at the company code's pinned
-   version; vLLM serving Qwen4; Opus API access; SAM 3 access on Hugging Face. Check whether
-   github.com/robota-ai/robota is public. Gate: the five serving checks pass, and the RoboDojo commit and asset
-   revision are written into `configs/`.
+   version; vLLM serving Qwen4; Opus API access; SAM 3 access on Hugging Face. Fetch and extract the published
+   Robota artifacts (section 4.5). Gate: the five serving checks pass; the RoboDojo commit and asset revision are
+   written into `configs/`; `MANIFEST.json` lists 46 tools that all parse.
 2. **Phase 1, smallest end-to-end system (about 3 days).** Adapter, perception, motion, the primitives, the controller
    loop and logging. Smoke runs: Opus with primitives only, and A0 with Qwen4, 3 episodes each on `stack_blocks`. Gate:
    episodes finish with valid logs; on 20 simulator frames, the perceived object centre is within 2 cm of ground truth
@@ -457,7 +545,7 @@ gate passes.
    before going on.
 5. **Phase 4, held-out answer (about 2 days).** A4 and A5. This produces the main result of the study.
 6. **Phase 5, build H_all and replicate (about 7 days).** Loop 1 and Loop 2 on all 27 tasks; A1, A2, A3. If the
-   official harness has been released by then, also run A2-official.
+   A2-published (section 4.5); if NVIDIA's strategy text has been released by then, also run A2-official.
 7. **Phase 6, adaptation (deferred).** Loop 3 reduced pass (3 tasks, 15 updates); if A6 beats A7 by at least 0.05
    progress, run the full 7 tasks x 30 updates.
 
@@ -470,8 +558,9 @@ episode), not measured costs.
 | Loop 1 + Loop 2 for H_train (references, 10 iterations, consolidation, reviser calls) | about 800 | 1,300 |
 | Loop 1 + Loop 2 for H_all | about 1,050 | 1,700 |
 | A3 and A5 final runs | 430 | 300 |
-| Qwen4 final episodes, A0/A1/A2/A4 | 1,110 | 0; about 185 simulator-hours, about 23 hours wall with 8 simulators in parallel |
-| Total | | about 3,300 |
+| Qwen4 final episodes, A0/A1/A2/A4 + A2-published | 1,450 | 0; about 240 simulator-hours, about 30 hours wall with 8 simulators in parallel |
+| Loop 1 reference runs (Opus task-specific, decided 2026-12-11) | about 130 | 160 |
+| Total | | about 3,500 |
 
 Deferred post-training would add about USD 1,300 in reviser calls and about 1,900 Qwen4 episodes.
 
@@ -482,7 +571,9 @@ ends below 30% (the rebuild is too weak to test transfer).
 
 | Risk | Effect on the result | Mitigation |
 | --- | --- | --- |
-| Our rebuild is weaker than NVIDIA's harness | A small Qwen4 gain could reflect a weak harness, not weak transfer | A3 checked against 49.4%; rerun with the official harness when released |
+| Our rebuild is weaker than NVIDIA's harness | A small Qwen4 gain could reflect a weak harness, not weak transfer | A3 checked against 49.4%; A2-published runs NVIDIA's published tools on the same 34 configurations |
+| Published code leaks into the held-out harness | Q2 would no longer be held-out | H_train reviser never sees `third_party/`; copy check in `rsi/checks.py` (section 4.5) |
+| `xhigh` reasoning is slow | Episodes hit the 90-minute budget before 100 decisions | Phase 0 check 4; more vLLM replicas, not a lower setting |
 | RoboDojo version differs from the paper's | The paper (leaderboard read 2026-12-07) probably used the 2026-12-01 "Verified" release; absolute numbers may not match | Use the company code's pinned version (decided); report it next to every number; never change it mid-study |
 | Qwen4 tool-call format unknown | Schema errors would count as control failures | Phase 0 check 3; structured-output fallback |
 | Perception stack is heavy (SAM 3 gated, Depth Anything 3, RoMa, cuRobo) | Phase 1 could slip | If SAM 3 access is blocked, use a text-prompted open segmenter and record the change |
@@ -490,17 +581,16 @@ ends below 30% (the rebuild is too weak to test transfer).
 | Opus usage limits | Loops stall mid-iteration | Use API keys, not a Claude subscription, for the reviser; make every loop resumable from its ledger |
 | Physics defects in kept tasks | Noise | The paper's exclusions already applied; log crash and reset failures separately from task failures |
 
-Decided:
+Decided (all 2026-12-11):
 
-- [x] RoboDojo version: the company code's pinned version (2026-12-11).
-- [x] Company scope: up to and including consolidation (Phases 0-5, arms A0-A5); post-training deferred (2026-12-11).
+- [x] RoboDojo version: the company code's pinned version.
+- [x] Company scope: up to and including consolidation (Phases 0-5, arms A0-A5); post-training deferred.
+- [x] Start now; do not wait for the full code release (about 2026-12-22). Fetch the already-published tool code
+      (section 4.5) in Phase 0.
+- [x] Qwen4 reasoning: `xhigh` for all main arms.
+- [x] Loop 1 references: Opus task-specific runs, as close to the paper as possible. Nothing from AMP1 is used.
 
-Still open:
-
-- [ ] References for Loop 1: Opus task-specific runs (about USD 160 extra) or AMP1's `fewshot_best5` notebooks
-      (free, but written for AMP1's API).
-- [ ] Whether to wait for the official code (about 2026-12-22) before Phase 3, or start the rebuild now.
-- [ ] Main reasoning setting for Qwen4: high (planned) or xhigh.
+No open decisions remain.
 
 ## 12. Sources
 
@@ -509,6 +599,9 @@ Still open:
 - [Robota-RSI project page](https://robota-ai.github.io/robota-rsi/),
   [native tools page](https://robota-ai.github.io/robota-rsi/tools.html),
   [blog](https://robota-ai.github.io/robota-rsi/blog.html): robot, cameras, tool names, code release note
+- [robota-ai/robota-rsi repository](https://github.com/robota-ai/robota-rsi) (site, `assets/code/*.json` tool source,
+  report PDF, release v1) and [robota-ai/robota](https://github.com/robota-ai/robota) (full code, not yet released);
+  both checked 2026-12-11
 - [Qwen4-35B-A3B model card](https://huggingface.co/Qwen/Qwen4-35B-A3B): architecture, reasoning settings, sampling
 - [AMP1: On Agentic Manipulation Policies, arXiv 2611.09892](https://arxiv.org/html/2611.09892v1): few-shot seed
   protocol, `store_tools_in_toolbox` 0/49
