@@ -1,25 +1,207 @@
-# Opus-Written Robot Harness Driven by Qwen4-35B-A3B — Experiment Plan
+# Robota-RSI Harness Driven by Open Models (Qwen4-35B-A3B, DeepSeek-V4.1-Flash) — Experiment Plan
 
-Paper reproduced and extended: **Robota-RSI — "Toward Unified Harness Pre-Training, Consolidation, and
-Post-Training for Robot-Use Agents"** (NVIDIA, arXiv 2612.13193, 2026-12-08).
+Paper: **Robota-RSI — "Toward Unified Harness Pre-Training, Consolidation, and Post-Training for Robot-Use
+Agents"** (NVIDIA, arXiv 2612.13193, 2026-12-08).
 
-Written 2026-12-11. Live copy: https://claude.ai/artifact/2dYnbvaD1ah6ZEEMJEPtDi (this file is the branch copy for
-coding at the company).
+Written 2026-12-11 and restructured the same day into two stages. This branch file is the canonical copy for coding
+at the company; the claude.ai doc (https://claude.ai/artifact/2dYnbvaD1ah6ZEEMJEPtDi) keeps the earlier
+single-stage version.
 
-Test whether a robot harness that Claude Opus 5.5 writes in the Robota-RSI style (a shared strategy plus checked
-native tools) lets the open model Qwen4-35B-A3B control RoboDojo tasks, including tasks the harness never trained on.
+Two stages, run in this order:
+
+1. **Stage 1, validate NVIDIA's published harness (run first).** NVIDIA has published the tools of its trained
+   harness, the output of pre-training plus consolidation on 27 RoboDojo tasks. Run that harness in our environment
+   with two open controllers, Qwen4-35B-A3B and DeepSeek-V4.1-Flash, on the same 27 tasks with layouts never used in
+   development, and on tasks the harness never saw. Nothing is trained. Opus 5.5 runs only a few episodes, for
+   comparison videos.
+2. **Stage 2, reproduce the training (after the Stage 1 gate).** Rebuild the pre-training and consolidation loops
+   with Opus 5.5 as the writer, and test whether a harness trained on 20 tasks lets Qwen4 solve held-out tasks.
+   Sections 1-11.
 
 ## Company scope (decided 2026-12-11)
 
 | Part | Status at the company |
 | --- | --- |
-| Phase 0-5: environment, end-to-end system, baseline, harness pre-training (Loop 1), consolidation (Loop 2), held-out answer, replication | **Run** |
-| Arms A0, A1, A2, A3, A4, A5 (Q1 transfer, Q2 held-out) | **Run** |
+| Stage 1: published harness with Qwen4 and DeepSeek; known tasks on new layouts, never-seen tasks; Opus comparison videos | **Run first** |
+| Stage 2 Phases 0-5: harness pre-training (Loop 1), consolidation (Loop 2), held-out answer, replication; arms A1-A5 | **Run after the Stage 1 gate** |
 | Loop 3 post-training, arms A6/A7, Phase 6, hypothesis H3 | **Deferred** — kept below so the design is not lost |
-| RoboDojo version | **Use the version the company code is already pinned to**; write that commit and asset revision into `configs/` in Phase 0 and never change it mid-study |
-| Start | **Now**, without waiting for the full code release; fetch NVIDIA's already-published tool source and demo in Phase 0 (section 4.5) |
+| RoboDojo version | **Use the version the company code is already pinned to**; write that commit and asset revision into `configs/` in Stage 1 Phase 0 and never change it mid-study |
+| Start | **Now**, without waiting for the full code release |
 | Qwen4 reasoning | **`xhigh`** for all main arms |
-| Loop 1 references | **Opus 5.5 task-specific runs**, as in the paper; nothing from AMP1 |
+| DeepSeek-V4.1-Flash reasoning | **`reasoning_effort` 100**, its maximum and the model card's evaluation setting |
+| Opus 5.5 in Stage 1 | **Comparison videos only**: 2 tasks, 1 episode each, on the layout the open models also run |
+| Loop 1 references (Stage 2) | **Opus 5.5 task-specific runs**, as in the paper; nothing from AMP1 |
+
+# Stage 1 — Validate NVIDIA's published harness in our environment
+
+## What the published harness is
+
+The paper trains one shared harness in two steps on 27 RoboDojo tasks (34 configurations, section 3). Opus 5.5
+success: 9.1% without a harness, 38.5% after pre-training, 49.4% after consolidation, all on layouts also used
+during development. Post-training was run only on 10 RoboWild tasks (mean task progress 0.488, against 0.293 when
+starting from an empty harness), never on RoboDojo. The published tools are the consolidated library: the tools page
+says one shared library supports the source tasks and initializes task-specific post-training.
+
+Paper numbers to compare against (direct reuse, no target-specific training, same 340 RoboDojo episodes): PEAR 2.1%
+to 24.4%, GPT-6.2 Astra 40.0% to 65.3%, Kimi K3.1 Pro 25.3% with the harness. On LIBERO-Long (10 tasks x 5 unseen
+initial states, new platform adapter): Opus 5.5 56% to 80%.
+
+What is public (section 4.5): the 46 tool cards, each with its model-facing description and its implementation.
+Not public, or not yet located: the runtime those tools call, and the shared strategy text.
+
+## The published tool code is not self-contained (checked 2026-12-11)
+
+All 46 cards (63 code parts, 6,785 lines) were downloaded and parsed with Python's `ast`. Every part parses, but the
+code calls a large runtime that no card defines.
+
+| Finding | Count | Examples |
+| --- | --- | --- |
+| Names used but defined in no card | 931 | |
+| of which constants | 659 | `TABLE_Z`, `JAW_M`, `ARM_BASE_CM`, `VIEW_CAM`, `SEMANTICS` |
+| of which helper functions or modules | 266 | `world_of`, `_cloud_now`, `_depth_cloud`, `carry_by_wall`, `_locate_one`, `ik_reach` |
+| Hidden runtime modules | 5 | `h3` (215 uses: `to_cm`, `ARMS`, `VIEWS`, quaternion helpers, `to_world`), `rd` (RoboDojo runner: `ARMS`, `TABLE_Z`, `CAMERAS`, `EpisodeOver`), `ag`, `kin`, `sight` |
+| Imports of unpublished modules | 5 | `robodojo_locate.Perception`, `robodojo_sam3.Sam3Client`, `robodojo_runner`, `rapid_depth`, `bench_profile` |
+| Methods of a runtime object the tools call | 35 | `self._perceive`, `self._plan_to`, `self._move_ee`, `self._run_program`, `self._call_vla`, `self._pear_ik` |
+| Tools that use `h3` or `rd` | 41 of 46 | |
+| Tools registered through `@macro(dict(name=..., description=..., ...))` | 31 | `carry`, `pick`, `place` |
+
+Consequence: moving the cards onto our own adapter would mean rewriting about 900 hidden definitions, which is a
+rewrite, not a port. Stage 1 therefore runs the cards inside NVIDIA's own runtime:
+
+1. The demo release (`robota-demo.tar.gz`) runs `robota run robodojo stack_blocks --model ...`, so it should contain
+   that runtime. Check this first (Phase 0, step 2).
+2. If it does not, the runtime arrives with the full code (announced for about 2026-12-22). Until then, do the work
+   that does not need it: model serving checks, the no-harness baselines, and the LIBERO adapter.
+
+`self._call_vla` and `self._pear_ik` show the runtime also has VLA and PEAR paths. Keep them off: in every Stage 1
+arm, the LLM controller makes all decisions. Log any call that reaches a VLA and treat that episode as invalid.
+
+## Controllers
+
+| Controller | Repository and pin | Settings | Role |
+| --- | --- | --- | --- |
+| Qwen4-35B-A3B | `Qwen/Qwen4-35B-A3B`, record the revision hash | Section 8; reasoning `xhigh` | Main |
+| DeepSeek-V4.1-Flash | `deepseek-ai/DeepSeek-V4.1-Flash` (MIT), record the revision hash; a separate `DeepSeek-V4.1-Flash-1017` repository exists, do not mix them | `reasoning_effort` 100, temperature 1.0, top_p 0.95 (card's evaluation settings); images in, 1M context | Main |
+| Opus 5.5 | Anthropic API | Reasoning high, as in the paper | Comparison videos only |
+
+DeepSeek-V4.1-Flash facts from its model card (read 2026-12-11): multimodal mixture-of-experts with 552B backbone
+parameters and 8B / 16B activated parameters (the card lists both), 1M-token context. The release ships no Jinja
+chat template. Prompts must be encoded with the repository's `encoding/encoding.py`, or with `deepseek-recipe`
+(Rust with Python bindings). `deepseek-recipe` converts Chat Completions requests, including tool calls and thinking,
+into DeepSeek's prompt format. Check in Phase 0 whether vLLM or SGLang serves this architecture; RAX's README reports
+it on vLLM with 4 x H200. If the company cannot host it, use DeepSeek's hosted API only if company policy allows
+sending simulator images outside. Otherwise drop DeepSeek and record why. Both open models go through the five
+serving checks in section 8.
+
+## Evaluation sets
+
+| Set | Tasks | Episodes per arm | What it tests | Paper number to compare |
+| --- | --- | --- | --- | --- |
+| Known tasks, new layouts | The 27 tasks / 34 configurations of section 3; seed 2, layouts 0-9 | 340 | Layouts never used to develop the harness | Opus 49.4% (development layouts); PEAR 24.4%, Kimi K3.1 Pro 25.3%, GPT-6.2 Astra 65.3% |
+| Never-seen RoboDojo tasks | The 15 tasks the paper excluded (section 3), standard configuration; seed 2, layouts 0-9 | 150 | New tasks, same robot and cameras | None |
+| Never-seen benchmark | LIBERO-Long, 10 tasks x 5 initial states, the paper's protocol | 50 | New tasks and a new robot (single Panda arm) | Opus 56% without, 80% with the harness |
+| Optional extension | LIBERO-PRO (perturbed LIBERO) | Decide after LIBERO-Long | Robustness to perturbations | None |
+
+Never-seen RoboDojo tasks. Only `deposit_coin` has no physics defect in the paper's list. In Phase 0, read the
+release notes of the company's RoboDojo pin and mark which of the 14 defects are fixed there. Report two groups
+separately: "clean" (`deposit_coin` plus every task whose defect is fixed) and "defect" (the rest). Read the defect
+group only as a lower bound. The harness and strategy stay exactly as published: no task-specific hints.
+
+LIBERO-Long. The paper reached LIBERO through a new adapter and profile (Eq. 6). Use NVIDIA's LIBERO adapter if the
+runtime includes it. If not, write `robota_repro/adapters/libero.py` (capture, state, move, grip, plan on robosuite's
+Panda) and a profile. Success is LIBERO's own check.
+
+## Arms
+
+| Arm (config file) | Controller | Harness | Sets |
+| --- | --- | --- | --- |
+| `qwen4_published` | Qwen4-35B-A3B | Published harness | All |
+| `deepseek_published` | DeepSeek-V4.1-Flash | Published harness | All |
+| `qwen4_alone` | Qwen4-35B-A3B | None: the `act` end-effector tool of section 6 (on LIBERO, the equivalent end-effector action) | All |
+| `deepseek_alone` | DeepSeek-V4.1-Flash | None, same as above | All |
+| `opus_video` | Opus 5.5 | Published harness | 2 video episodes |
+
+`qwen4_alone` on known tasks is the same run as Stage 2's arm A0, so Stage 2 reuses it.
+
+Strategy text. Use NVIDIA's strategy if the demo contains it (Phase 0, step 3). Otherwise the controller sees the
+published tool descriptions plus items 1, 2, 3 and 5 of the strategy template in section 7. Leave out item 4, the
+task-type recipes. Freeze that text, hash it, and use the same text for every arm.
+
+## Comparison videos (Opus 5.5)
+
+- Tasks: `stack_blocks` (the demo's own example command) and `pack_objects_into_box` (several carries into a
+  container). Seed 2, layout 0. Opus, Qwen4 and DeepSeek each run the same layout.
+- Record the head and both wrist cameras with RoboDojo's own recorder. Compose the three controllers side by side
+  with ffmpeg (`hstack`, `vstack`), and render each decision (tool, arguments, status) as a subtitle from
+  `decisions.jsonl`.
+- Output: `runs/stage1/videos/<task>_seed2_layout0_<controller>.mp4` and `<task>_seed2_layout0_side_by_side.mp4`.
+- Cost: 2 Opus episodes at about USD 0.69 each (the paper's consolidated figure), under USD 5 with retries. The first
+  Opus episode is also the smoke test that the runtime works in our environment.
+
+## Code to write for Stage 1
+
+```text
+tools/extract_robota_tools.py          section 4.5: cards -> one .py per part + MANIFEST.json
+tools/check_robota_runtime.py          lists every name the cards use but do not define, and where the demo defines it
+robota_repro/stage1/run_published.py   runs one (arm, task, seed, layout) through NVIDIA's runtime; converts its log
+                                       to our decisions.jsonl / episodes.jsonl schema (section 6)
+robota_repro/stage1/videos.py          side-by-side videos with decision subtitles
+robota_repro/controller/clients.py     shared with Stage 2: vLLM OpenAI-compatible (Qwen4), DeepSeek (encoding.py or
+                                       deepseek-recipe), Anthropic (Opus); one interface
+robota_repro/controller/no_harness.py  the alone arms (section 6)
+robota_repro/adapters/libero.py        only if the runtime has no LIBERO adapter
+configs/stage1/<arm>.yaml              one file per arm in the table above
+```
+
+If NVIDIA's runtime calls only Anthropic, add an OpenAI-compatible client for vLLM and a DeepSeek client at its
+model-call point. Keep that change as a local diff in `third_party/robota_published/PORT_NOTES.md`; it is never
+committed (no license).
+
+## Stage 1 procedure and gates
+
+1. **Phase 0, environment (about 2 days).**
+   1. Fetch the published artifacts (section 4.5) and run the extractor. Gate: 46 tools, every part parses.
+   2. Runtime check: `tools/check_robota_runtime.py <demo dir> <cards dir>`. Gate: the `h3` and `rd` modules exist in
+      the demo and every import in the cards resolves there. If not, follow the fallback above.
+   3. Find in the demo the system prompt the runtime sends (the strategy), the RoboDojo commit it builds, and the code
+      that turns `--model` into a model client. Record each path and hash.
+   4. RoboDojo version: run on the company pin. If the runtime needs more than configuration changes to use it,
+      record the diff. If that proves impossible, run on the demo's pin and label every number with it.
+   5. Serve both open models; run the five serving checks of section 8 for each.
+2. **Phase 1, smoke test and videos (1-2 days).** Opus on `stack_blocks` (seed 2, layout 0), then Qwen4 and DeepSeek
+   on the same layout; then all three on `pack_objects_into_box`. Gate: six episodes with valid logs and videos;
+   tool-call validity at least 98% for each open model.
+3. **Phase 2, known tasks on new layouts (about 3 days of simulator time).** The two published-harness arms first (680
+   episodes), then the two alone arms (680).
+4. **Phase 3, never-seen RoboDojo tasks (about 2 days).** Four arms x 150 episodes.
+5. **Phase 4, LIBERO-Long (about 5 days including the adapter).** Four arms x 50 episodes.
+
+**Gate to Stage 2:** Phase 2 finished for both open models. If neither model gains at least 5 points over its alone
+arm on known tasks, stop and diagnose before spending on Stage 2. Check, in this order: tool-call validity, episodes
+cut by the time budget, and where tools fail (`failed_stage`).
+
+## Stage 1 comparisons, fixed in advance
+
+1. `qwen4_published` vs `qwen4_alone`, known tasks (paired by configuration and layout).
+2. `deepseek_published` vs `deepseek_alone`, known tasks.
+3. `qwen4_published` vs `deepseek_published`, known tasks.
+4. Secondary, reported with intervals only: comparisons 1 and 2 on the clean never-seen RoboDojo group and on
+   LIBERO-Long.
+
+Holm correction over comparisons 1-3. Statistics and metrics as in section 9. Add the distribution of `failed_stage`
+per tool, and count calls to tools tagged "not offered" (expected 0). Place results next to the paper's
+direct-reuse numbers, noting that the paper's RoboDojo layouts were development layouts.
+
+## Stage 1 budget (projections, not measured)
+
+| Item | Episodes | Cost |
+| --- | --- | --- |
+| Opus comparison videos | 2, plus up to 2 retries | Under USD 5 |
+| Open-model RoboDojo episodes | 1,360 known-task + 600 never-seen-task = 1,960 | GPU only; about 330 simulator-hours, about 41 hours wall with 8 simulators in parallel |
+| Open-model LIBERO-Long episodes | 200 | GPU only; small |
+| GPUs for serving | | Qwen4: 2 x 80 GB (section 8). DeepSeek: about 4 x H200 or 8 x 80 GB, confirm in Phase 0 |
+
+# Stage 2 — Reproduce the training (after the Stage 1 gate)
 
 ## 1. Goal and hypotheses
 
@@ -91,8 +273,9 @@ strategy changes, the library stays fixed, and each task has its own copy.
 | PEAR serving, context, function-calling mode | Not reused; Qwen4 settings in section 8 |
 | RoboDojo commit and step limits | The company code's pinned version; the benchmark's native step limits |
 
-Two cautions about the paper's numbers. RoboDojo results come from layouts also used during development, so 49.4% is
-a development score. And the reviser's reasoning effort is "maximum" in one section and "high" in another.
+Three cautions about the paper's numbers. RoboDojo results come from layouts also used during development, so 49.4% is
+a development score. RoboDojo saw only pre-training (38.5%) and consolidation (49.4%); post-training was run only on
+10 RoboWild tasks. And the reviser's reasoning effort is "maximum" in one section and "high" in another.
 
 ## 3. RoboDojo task set
 
@@ -174,17 +357,17 @@ task with the same contact type, so a failure there is not read as "no transfer"
 | A6 | Qwen4 | H_train, then 30 strategy updates per held-out task by an Opus reviser reading Qwen4 traces | Held-out 7 | Q3 main | Deferred |
 | A7 | Qwen4 | Base tools only, then the same 30 updates | Held-out 7 | Q3 control ("from scratch") | Deferred |
 
-Added in Phase 5: **A2-published**, Qwen4 driving NVIDIA's published tool library (section 4.5) with the strategy from
-our H_all, on all 34 configurations. It separates our rebuild's quality from the transfer question without waiting
-for the full release. When the full release also publishes NVIDIA's strategy text, rerun it with their strategy as
-A2-official.
+NVIDIA's published harness is measured in Stage 1 on the same 34 configurations and the same seed 2 layouts
+(`qwen4_published`). Our rebuild (A2) is compared with that result, which separates the quality of our rebuild from
+the transfer question. A0 is Stage 1's `qwen4_alone` run on known tasks; it is not run again.
 
-## 4.5 Published Robota artifacts to fetch (Phase 0)
+## 4.5 Published Robota artifacts to fetch (Stage 1, Phase 0)
 
 Checked 2026-12-11 from the home machine: NVIDIA has already published the real Python source of every Robota-Harness
 tool (it is what the project's tools page shows behind "Click to View"), the full report with figures, and a demo
-release. Still unpublished: the training loops, the learned strategy text and the reviser prompts (full code "coming
-in two weeks"). We do not wait for them.
+release. Not published as such: the runtime the tools call (it may be inside the demo release; Stage 1 Phase 0
+checks), the training loops, the learned strategy text and the reviser prompts (full code "coming in two weeks"). We
+do not wait for them.
 
 | What | Exact location | Pin / size | Contents |
 | --- | --- | --- | --- |
@@ -248,10 +431,9 @@ How we use them. NVIDIA learned these tools on all 27 tasks, which include our 6
    `register_program`, `run_program`), but only after the report confirms that these existed before self-improvement.
    Until then, write the primitives from the paper's equations. Use the published base tools only to check
    interfaces: argument names, units (the published tools use cm) and return fields.
-3. **A2-published (Phase 5, Q1 only)** is Qwen4 driving the published library with our H_all strategy on all 34
-   configurations. If the demo runtime can load our RoboDojo version, run the published tools inside it. Otherwise,
-   port them onto our adapter and log every change in `third_party/robota_published/PORT_NOTES.md`; that file is
-   local and not committed.
+3. **Stage 1 runs the published library as is**, inside NVIDIA's runtime, because the cards are not self-contained
+   (see "The published tool code is not self-contained" in Stage 1). Every local change to that runtime is logged in
+   `third_party/robota_published/PORT_NOTES.md`; that file is local and not committed.
 4. **Skill comparison after Loop 2.** For each of our consolidated skills, record the closest published tool and how
    their stages, checks and retry counts differ. This is evidence for the novelty and patent comparison, not a
    tuning signal.
@@ -496,13 +678,12 @@ sees the same layouts, so results are paired by (configuration, layout).
 
 | Arm | Final episodes | Development episodes (not scored) |
 | --- | --- | --- |
-| A0 Qwen4, no harness | 340 | 0 |
+| A0 Qwen4, no harness | 0 new (reuses Stage 1 `qwen4_alone`, 340) | 0 |
 | A1 Qwen4 + H_all pretrained | 340 | 0 (harness built by Opus) |
 | A2 Qwen4 + H_all consolidated | 340 | 0 |
 | A3 Opus + H_all consolidated | 340 | Opus loops for H_all |
 | A4 Qwen4 + H_train consolidated | 90 (7 held-out + 2 diagnostic configurations) | 0 |
 | A5 Opus + H_train consolidated | 90 | Opus loops for H_train |
-| A2-published Qwen4 + published tools + our H_all strategy | 340 | 0 |
 | A6, A7 (deferred) | 70 each | 868 each (Qwen4) |
 
 **Metrics per episode.** Native success (RoboDojo's own criterion); task score in 0-1 (RoboDojo's partial credit);
@@ -532,20 +713,20 @@ official release may cover Q1 for us. Each phase ends with a working, logged sys
 gate passes.
 
 1. **Phase 0, environment (about 2 days).** Linux GPU machine; RoboDojo plus Isaac Sim at the company code's pinned
-   version; vLLM serving Qwen4; Opus API access; SAM 3 access on Hugging Face. Fetch and extract the published
-   Robota artifacts (section 4.5). Gate: the five serving checks pass; the RoboDojo commit and asset revision are
-   written into `configs/`; `MANIFEST.json` lists 46 tools that all parse.
+   version; vLLM serving Qwen4; Opus API access; SAM 3 access on Hugging Face. The published artifacts, the serving
+   checks and the RoboDojo pin in `configs/` are already done in Stage 1; this phase adds only what Stage 2 needs
+   (SAM 3, Depth Anything 3, RoMa, cuRobo). Gate: those four load and run on one saved RoboDojo frame.
 2. **Phase 1, smallest end-to-end system (about 3 days).** Adapter, perception, motion, the primitives, the controller
    loop and logging. Smoke runs: Opus with primitives only, and A0 with Qwen4, 3 episodes each on `stack_blocks`. Gate:
    episodes finish with valid logs; on 20 simulator frames, the perceived object centre is within 2 cm of ground truth
    (ground truth is read only by this test, never by tools).
-3. **Phase 2, baseline (about 1 day of simulator time).** A0 on all 34 configurations, seed 2.
+3. **Phase 2, baseline.** Already done: Stage 1's `qwen4_alone` on all 34 configurations, seed 2, is A0.
 4. **Phase 3, build H_train (about 7 days).** Loop 1 then Loop 2 on the 20 train tasks, Opus as practice controller.
    Gate: Opus with H_train succeeds on at least 30% of train configurations on seed 1; otherwise fix the primitives
    before going on.
 5. **Phase 4, held-out answer (about 2 days).** A4 and A5. This produces the main result of the study.
-6. **Phase 5, build H_all and replicate (about 7 days).** Loop 1 and Loop 2 on all 27 tasks; A1, A2, A3. If the
-   A2-published (section 4.5); if NVIDIA's strategy text has been released by then, also run A2-official.
+6. **Phase 5, build H_all and replicate (about 7 days).** Loop 1 and Loop 2 on all 27 tasks; A1, A2, A3. Compare A2
+   with Stage 1's `qwen4_published` on the same layouts.
 7. **Phase 6, adaptation (deferred).** Loop 3 reduced pass (3 tasks, 15 updates); if A6 beats A7 by at least 0.05
    progress, run the full 7 tasks x 30 updates.
 
@@ -558,7 +739,7 @@ episode), not measured costs.
 | Loop 1 + Loop 2 for H_train (references, 10 iterations, consolidation, reviser calls) | about 800 | 1,300 |
 | Loop 1 + Loop 2 for H_all | about 1,050 | 1,700 |
 | A3 and A5 final runs | 430 | 300 |
-| Qwen4 final episodes, A0/A1/A2/A4 + A2-published | 1,450 | 0; about 240 simulator-hours, about 30 hours wall with 8 simulators in parallel |
+| Qwen4 final episodes, A1/A2/A4 (A0 comes from Stage 1) | 770 | 0; about 130 simulator-hours, about 16 hours wall with 8 simulators in parallel |
 | Loop 1 reference runs (Opus task-specific, decided 2026-12-11) | about 130 | 160 |
 | Total | | about 3,500 |
 
@@ -571,7 +752,9 @@ ends below 30% (the rebuild is too weak to test transfer).
 
 | Risk | Effect on the result | Mitigation |
 | --- | --- | --- |
-| Our rebuild is weaker than NVIDIA's harness | A small Qwen4 gain could reflect a weak harness, not weak transfer | A3 checked against 49.4%; A2-published runs NVIDIA's published tools on the same 34 configurations |
+| Our rebuild is weaker than NVIDIA's harness | A small Qwen4 gain could reflect a weak harness, not weak transfer | A3 checked against 49.4%; Stage 1 measures NVIDIA's published harness on the same 34 configurations and layouts |
+| NVIDIA's runtime is not in the demo release | Stage 1 cannot run the published tools (they call about 900 unpublished definitions) | Stage 1 Phase 0 step 2 decides; meanwhile serving checks, alone arms and the LIBERO adapter; the full code is announced for about 2026-12-22 |
+| DeepSeek-V4.1-Flash cannot be hosted | One of the two open controllers is missing | Hosted API only if company policy allows images to leave; otherwise report Qwen4 alone and record why |
 | Published code leaks into the held-out harness | Q2 would no longer be held-out | H_train reviser never sees `third_party/`; copy check in `rsi/checks.py` (section 4.5) |
 | `xhigh` reasoning is slow | Episodes hit the 90-minute budget before 100 decisions | Phase 0 check 4; more vLLM replicas, not a lower setting |
 | RoboDojo version differs from the paper's | The paper (leaderboard read 2026-12-07) probably used the 2026-12-01 "Verified" release; absolute numbers may not match | Use the company code's pinned version (decided); report it next to every number; never change it mid-study |
@@ -589,6 +772,11 @@ Decided (all 2026-12-11):
       (section 4.5) in Phase 0.
 - [x] Qwen4 reasoning: `xhigh` for all main arms.
 - [x] Loop 1 references: Opus task-specific runs, as close to the paper as possible. Nothing from AMP1 is used.
+- [x] Run Stage 1 first: NVIDIA's published harness with Qwen4-35B-A3B and DeepSeek-V4.1-Flash, on the 27 tasks with
+      new layouts and on never-seen tasks (RoboDojo's 15 excluded tasks, LIBERO-Long). Stage 2 starts after the
+      Stage 1 gate.
+- [x] Opus 5.5 in Stage 1: comparison videos only (2 tasks, 1 episode each).
+- [x] DeepSeek-V4.1-Flash: `reasoning_effort` 100.
 
 No open decisions remain.
 
@@ -603,6 +791,10 @@ No open decisions remain.
   report PDF, release v1) and [robota-ai/robota](https://github.com/robota-ai/robota) (full code, not yet released);
   both checked 2026-12-11
 - [Qwen4-35B-A3B model card](https://huggingface.co/Qwen/Qwen4-35B-A3B): architecture, reasoning settings, sampling
+- [DeepSeek-V4.1-Flash model card](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash): size, reasoning effort
+  1-100, sampling, prompt encoding without a chat template; read 2026-12-11
+- Published tool cards, all 46 parsed 2026-12-11 from `https://robota-ai.github.io/robota-rsi/assets/code/<tool>.json`:
+  source of the runtime-dependency counts in Stage 1
 - [AMP1: On Agentic Manipulation Policies, arXiv 2611.09892](https://arxiv.org/html/2611.09892v1): few-shot seed
   protocol, `store_tools_in_toolbox` 0/49
 - [Work plan with the prior-art comparison table](https://claude.ai/artifact/KEMgyPhj7QFFXxMSJTCPNe)
